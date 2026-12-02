@@ -496,7 +496,7 @@ export async function handleDashboardRoute(
     // GET /api/dashboard/system-health
     if (req.method === 'GET' && url.pathname === '/api/dashboard/system-health') {
       try {
-        const health = await systemMaintenanceService.getSystemHealthStatus();
+        const health = await systemMaintenanceService.getSystemHealthStatus(botApi);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(health));
       } catch (err: any) {

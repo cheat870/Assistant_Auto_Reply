@@ -15,6 +15,25 @@ export function createHttpServer(bot: Bot<BotContext>): http.Server {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
+    // Webhook Route - Handle synchronously BEFORE any async middleware so req stream isn't delayed
+    if (
+      req.method === 'POST' &&
+      webhookHandler &&
+      (url.pathname === '/telegram/webhook' || url.pathname === '/')
+    ) {
+      if (env.WEBHOOK_SECRET) {
+        const headerSecret = req.headers['x-telegram-bot-api-secret-token'];
+        if (headerSecret !== env.WEBHOOK_SECRET) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid secret token' }));
+          return;
+        }
+      }
+
+      webhookHandler(req, res);
+      return;
+    }
+
     // Handle Web Admin Dashboard and Dashboard API
     const handledDashboard = await handleDashboardRoute(req, res, url, bot.api);
     if (handledDashboard) return;
@@ -111,22 +130,6 @@ export function createHttpServer(bot: Bot<BotContext>): http.Server {
           restError,
         }, null, 2)
       );
-      return;
-    }
-
-    // Webhook Route
-    if (req.method === 'POST' && webhookHandler && url.pathname === '/telegram/webhook') {
-      // Secret token check if configured
-      if (env.WEBHOOK_SECRET) {
-        const headerSecret = req.headers['x-telegram-bot-api-secret-token'];
-        if (headerSecret !== env.WEBHOOK_SECRET) {
-          res.writeHead(403, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Invalid secret token' }));
-          return;
-        }
-      }
-
-      webhookHandler(req, res);
       return;
     }
 

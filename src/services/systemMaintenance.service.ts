@@ -38,6 +38,11 @@ export interface SystemHealthInfo {
     uptimeSeconds: number;
     memoryRssMb: number;
   };
+  webhook?: {
+    url: string;
+    pendingUpdateCount: number;
+    lastErrorMessage?: string;
+  };
   autoCleanupDays: number;
 }
 
@@ -55,7 +60,7 @@ export class SystemMaintenanceService {
   /**
    * Queries PostgreSQL database storage size, row counts, and integration status.
    */
-  async getSystemHealthStatus(): Promise<SystemHealthInfo> {
+  async getSystemHealthStatus(botApi?: Api): Promise<SystemHealthInfo> {
     const env = getEnv();
     let databaseConnected = false;
     let dbSizeBytes = 0;
@@ -135,6 +140,20 @@ export class SystemMaintenanceService {
     const autoReplyEnabled = await autoReplyService.isAutoReplyEnabled().catch(() => false);
     const archiveChannel = await channelArchiveService.getChannelId().catch(() => null);
 
+    let webhook: SystemHealthInfo['webhook'] = undefined;
+    if (botApi) {
+      try {
+        const info = await botApi.getWebhookInfo();
+        webhook = {
+          url: info.url || '(none)',
+          pendingUpdateCount: info.pending_update_count || 0,
+          lastErrorMessage: info.last_error_message,
+        };
+      } catch {
+        // ignore
+      }
+    }
+
     return {
       databaseConnected,
       dbSizeBytes,
@@ -155,6 +174,7 @@ export class SystemMaintenanceService {
         uptimeSeconds: Math.floor(process.uptime()),
         memoryRssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
       },
+      webhook,
       autoCleanupDays,
     };
   }

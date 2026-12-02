@@ -71,12 +71,17 @@ async function bootstrap() {
     if (!env.WEBHOOK_URL) {
       throw new Error('WEBHOOK_URL is required when BOT_MODE=webhook');
     }
-    await bot.api.setWebhook(env.WEBHOOK_URL, {
+    let targetWebhookUrl = env.WEBHOOK_URL.trim().replace(/\/+$/, '');
+    if (!targetWebhookUrl.endsWith('/telegram/webhook')) {
+      targetWebhookUrl = `${targetWebhookUrl}/telegram/webhook`;
+    }
+    await bot.init().catch(err => logger.warn({ err }, 'bot.init warning'));
+    await bot.api.setWebhook(targetWebhookUrl, {
       secret_token: env.WEBHOOK_SECRET,
       allowed_updates: [...allowedUpdates],
     });
     auditLogger.botStarted('webhook', env.PORT);
-    logger.info(`Webhook registered at: ${env.WEBHOOK_URL}`);
+    logger.info(`Webhook registered at: ${targetWebhookUrl}`);
   } else {
     // Delete webhook if previously set to enable polling cleanly
     await bot.api.deleteWebhook({ drop_pending_updates: false }).catch(() => {});
