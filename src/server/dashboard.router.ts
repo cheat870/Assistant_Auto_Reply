@@ -3,16 +3,18 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Api } from 'grammy';
-import { getEnv } from '../config/env.js';
 import { prisma } from '../database/prisma.js';
 import { adminService } from '../services/admin.service.js';
 import { keywordRepository } from '../database/repositories/keyword.repository.js';
 import { messageRepository } from '../database/repositories/message.repository.js';
 import { botSettingRepository } from '../database/repositories/botSetting.repository.js';
+import { domainRuleRepository } from '../database/repositories/domainRule.repository.js';
 import { reminderRepository } from '../database/repositories/reminder.repository.js';
 import { userRepository } from '../database/repositories/user.repository.js';
 import { autoReplyService } from '../services/autoReply.service.js';
+import { backupService } from '../services/backup.service.js';
 import { dailyReportService } from '../services/dailyReport.service.js';
+import { dashboardAuthService } from '../services/dashboardAuth.service.js';
 import { linkScannerService } from '../services/linkScanner.service.js';
 import { systemMaintenanceService } from '../services/systemMaintenance.service.js';
 
@@ -25,7 +27,51 @@ export async function handleDashboardRoute(
   url: URL,
   botApi?: Api
 ): Promise<boolean> {
-  const env = getEnv();
+  // 0. Serve PWA Manifest, Icon & Lightweight Service Worker
+  if (req.method === 'GET' && url.pathname === '/manifest.json') {
+    res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        name: 'SOCHEAT Assistant & Security Portal',
+        short_name: 'SOCHEAT Bot',
+        start_url: '/dashboard',
+        display: 'standalone',
+        background_color: '#090d16',
+        theme_color: '#0f172a',
+        icons: [
+          {
+            src: '/icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'any maskable',
+          },
+        ],
+      })
+    );
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/icon.svg') {
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' });
+    res.end(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">` +
+        `<rect width="128" height="128" rx="28" fill="#0f172a"/>` +
+        `<path d="M64 18L26 34v28c0 24.5 16.2 46.8 38 52 21.8-5.2 38-27.5 38-52V34L64 18z" fill="#3b82f6"/>` +
+        `<path d="M56 76L42 62l5.6-5.6L56 64.8l24.4-24.4L86 46 56 76z" fill="#ffffff"/>` +
+        `</svg>`
+    );
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/sw.js') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+    res.end(
+      `self.addEventListener('install', () => self.skipWaiting());\n` +
+        `self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n` +
+        `self.addEventListener('fetch', () => {});\n`
+    );
+    return true;
+  }
 
   // 1. Serve Dashboard HTML
   if (req.method === 'GET' && (url.pathname === '/dashboard' || url.pathname === '/admin-portal')) {
@@ -56,12 +102,51 @@ export async function handleDashboardRoute(
     return true;
   }
 
-  // 2. Dashboard API Endpoints (Guarded by x-dashboard-key or key query param)
+  // 1.5. Dashboard Auth Endpoints (Public Login / 2FA Status / Logout)
+  if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/login') {
+    try {
+      const body = await parseJsonBody(req);
+      const keyAttempt = String(body.key || '').trim();
+      const meta = dashboardAuthService.extractRequestMeta(req);
+      const result = await dashboardAuthService.initiateLogin(keyAttempt, meta, botApi);
+
+      if (!result.ok) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!', status: result.status }));
+        return true;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    } catch (err: any) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/dashboard/auth/status') {
+    const requestId = url.searchParams.get('id') || '';
+    const status = dashboardAuthService.checkPending2FA(requestId);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(status));
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/logout') {
+    const token = dashboardAuthService.extractSessionToken(req, url);
+    if (token) dashboardAuthService.revokeSession(token);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true }));
+    return true;
+  }
+
+  // 2. Dashboard API Endpoints (Guarded by session token or key when 2FA is off)
   if (url.pathname.startsWith('/api/dashboard/')) {
-    const authKey = req.headers['x-dashboard-key'] || url.searchParams.get('key');
-    if (authKey !== env.DASHBOARD_SECRET) {
+    const authorized = await dashboardAuthService.isRequestAuthorized(req, url);
+    if (!authorized) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Unauthorized: Invalid dashboard key' }));
+      res.end(JSON.stringify({ error: 'Unauthorized: Invalid session or dashboard key' }));
       return true;
     }
 
@@ -547,6 +632,134 @@ export async function handleDashboardRoute(
       }
       return true;
     }
+
+    // GET /api/dashboard/security-settings
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/security-settings') {
+      try {
+        const twoFactorEnabled = await dashboardAuthService.isTwoFactorEnabled();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ twoFactorEnabled }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/security-settings (2FA toggle or Change Secret Key)
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/security-settings') {
+      try {
+        const body = await parseJsonBody(req);
+        if (body.twoFactorEnabled !== undefined) {
+          await dashboardAuthService.setTwoFactorEnabled(Boolean(body.twoFactorEnabled));
+        }
+        if (body.newSecretKey) {
+          await dashboardAuthService.setDashboardSecret(String(body.newSecretKey));
+        }
+        const twoFactorEnabled = await dashboardAuthService.isTwoFactorEnabled();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, twoFactorEnabled, keyChanged: Boolean(body.newSecretKey) }));
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // GET /api/dashboard/backup/download
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/backup/download') {
+      try {
+        const backup = await backupService.exportFullBackup();
+        const dateTag = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="socheat_backup_${dateTag}.json"`,
+        });
+        res.end(JSON.stringify(backup, null, 2));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/backup/send-telegram
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/backup/send-telegram') {
+      try {
+        if (!botApi) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Bot API not available' }));
+          return true;
+        }
+        const ok = await backupService.sendBackupToArchiveChannel(botApi, 'Dashboard Manual Backup');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: ok }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/backup/restore
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/backup/restore') {
+      try {
+        const body = await parseJsonBody(req);
+        const stats = await backupService.restoreFromBackup(body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, restored: stats }));
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // GET /api/dashboard/domains
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/domains') {
+      try {
+        const rules = await domainRuleRepository.listRules();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(rules));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/domains
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/domains') {
+      try {
+        const body = await parseJsonBody(req);
+        if (!body.domain || !['BLACKLIST', 'WHITELIST'].includes(body.ruleType)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Valid domain and ruleType (BLACKLIST or WHITELIST) are required' }));
+          return true;
+        }
+        const created = await domainRuleRepository.upsertRule(body.domain, body.ruleType, body.note);
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(created));
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // DELETE /api/dashboard/domains/:id
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/dashboard/domains/')) {
+      const id = url.pathname.replace('/api/dashboard/domains/', '');
+      try {
+        await domainRuleRepository.deleteRule(id);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
   }
 
   return false;
@@ -557,7 +770,7 @@ function parseJsonBody(req: http.IncomingMessage): Promise<any> {
     let data = '';
     req.on('data', chunk => {
       data += chunk;
-      if (data.length > 1e6) {
+      if (data.length > 10 * 1024 * 1024) {
         req.destroy();
         reject(new Error('Payload too large'));
       }

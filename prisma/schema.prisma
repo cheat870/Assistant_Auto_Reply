@@ -249,3 +249,19 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
 }
+
+enum DomainRuleType {
+  BLACKLIST
+  WHITELIST
+}
+
+model DomainRule {
+  id        String         @id @default(cuid())
+  domain    String         @unique
+  ruleType  DomainRuleType
+  note      String?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@index([ruleType])
+}

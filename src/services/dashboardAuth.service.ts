@@ -1,0 +1,260 @@
+import crypto from 'node:crypto';
+import type http from 'node:http';
+import { InlineKeyboard, type Api } from 'grammy';
+import { getEnv } from '../config/env.js';
+import { botSettingRepository } from '../database/repositories/botSetting.repository.js';
+import { logger } from '../utils/logger.js';
+
+interface SessionRecord {
+  token: string;
+  ip: string;
+  userAgent: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface Pending2FARequest {
+  id: string;
+  status: 'PENDING' | 'APPROVED' | 'DENIED';
+  sessionToken?: string;
+  ip: string;
+  userAgent: string;
+  expiresAt: number;
+}
+
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const PENDING_2FA_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+export class DashboardAuthService {
+  private sessions = new Map<string, SessionRecord>();
+  private pendingRequests = new Map<string, Pending2FARequest>();
+
+  async getDashboardSecret(): Promise<string> {
+    try {
+      const dbSecret = await botSettingRepository.getSetting('DASHBOARD_SECRET');
+      if (dbSecret && dbSecret.trim()) {
+        return dbSecret.trim();
+      }
+    } catch {
+      // fallback to env
+    }
+    return getEnv().DASHBOARD_SECRET;
+  }
+
+  async setDashboardSecret(newSecret: string): Promise<void> {
+    const clean = newSecret.trim();
+    if (clean.length < 6) {
+      throw new Error('Secret key must be at least 6 characters long');
+    }
+    await botSettingRepository.setSetting('DASHBOARD_SECRET', clean, 'Web Dashboard Secret Key');
+    // Invalidate all existing sessions on password change
+    this.sessions.clear();
+  }
+
+  async isTwoFactorEnabled(): Promise<boolean> {
+    try {
+      const val = await botSettingRepository.getSetting('DASHBOARD_2FA_ENABLED');
+      return val === 'true' || val === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  async setTwoFactorEnabled(enabled: boolean): Promise<void> {
+    await botSettingRepository.setSetting(
+      'DASHBOARD_2FA_ENABLED',
+      enabled ? 'true' : 'false',
+      'Require Telegram 2FA approval for Web Dashboard logins'
+    );
+  }
+
+  extractRequestMeta(req: http.IncomingMessage): { ip: string; userAgent: string } {
+    const forwarded = req.headers['x-forwarded-for'];
+    const ip =
+      (typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : undefined) ||
+      req.socket?.remoteAddress ||
+      'Unknown IP';
+    const userAgent = String(req.headers['user-agent'] || 'Unknown Browser').slice(0, 140);
+    return { ip, userAgent };
+  }
+
+  private createSession(ip: string, userAgent: string): string {
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    this.sessions.set(token, {
+      token,
+      ip,
+      userAgent,
+      createdAt: now,
+      expiresAt: now + SESSION_TTL_MS,
+    });
+    return token;
+  }
+
+  revokeSession(token: string): void {
+    if (token) this.sessions.delete(token);
+  }
+
+  isSessionValid(token: string | null | undefined): boolean {
+    if (!token) return false;
+    const rec = this.sessions.get(token);
+    if (!rec) return false;
+    if (Date.now() > rec.expiresAt) {
+      this.sessions.delete(token);
+      return false;
+    }
+    return true;
+  }
+
+  extractSessionToken(req: http.IncomingMessage, url: URL): string | null {
+    const headerSession = req.headers['x-dashboard-session'];
+    if (typeof headerSession === 'string' && headerSession.trim()) {
+      return headerSession.trim();
+    }
+    const authHeader = req.headers['authorization'];
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    const querySession = url.searchParams.get('session');
+    if (querySession && querySession.trim()) {
+      return querySession.trim();
+    }
+    return null;
+  }
+
+  async isRequestAuthorized(req: http.IncomingMessage, url: URL): Promise<boolean> {
+    const sessionToken = this.extractSessionToken(req, url);
+    if (this.isSessionValid(sessionToken)) {
+      return true;
+    }
+
+    // When 2FA is enabled, raw static key cannot bypass session verification
+    const twoFa = await this.isTwoFactorEnabled();
+    if (twoFa) {
+      return false;
+    }
+
+    const rawKey = req.headers['x-dashboard-key'] || url.searchParams.get('key');
+    if (typeof rawKey === 'string' && rawKey.trim()) {
+      const secret = await this.getDashboardSecret();
+      return rawKey === secret;
+    }
+
+    return false;
+  }
+
+  private formatIctTime(): string {
+    const ict = new Date(Date.now() + 7 * 3600000);
+    return ict.toISOString().replace('T', ' ').slice(0, 19) + ' ICT';
+  }
+
+  private async notifyAdmins(botApi: Api | undefined, html: string, keyboard?: InlineKeyboard): Promise<void> {
+    if (!botApi) return;
+    const env = getEnv();
+    for (const adminId of env.ADMIN_IDS) {
+      await botApi
+        .sendMessage(adminId.toString(), html, {
+          parse_mode: 'HTML',
+          ...(keyboard ? { reply_markup: keyboard } : {}),
+        })
+        .catch(err => logger.warn({ err }, 'Failed to send dashboard auth notification'));
+    }
+  }
+
+  async initiateLogin(
+    secretAttempt: string,
+    meta: { ip: string; userAgent: string },
+    botApi?: Api
+  ): Promise<{
+    ok: boolean;
+    status: 'APPROVED' | 'PENDING_2FA' | 'INVALID_KEY';
+    sessionToken?: string;
+    requestId?: string;
+  }> {
+    const currentSecret = await this.getDashboardSecret();
+    const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const timeStr = this.formatIctTime();
+
+    if (secretAttempt !== currentSecret) {
+      await this.notifyAdmins(
+        botApi,
+        `🚨 <b>[DASHBOARD LOGIN FAILED!]</b>\n\n` +
+          `⚠️ មានការព្យាយាមចូល Web Dashboard ដោយប្រើលេខសម្ងាត់ខុស!\n` +
+          `🌐 <b>IP:</b> <code>${escape(meta.ip)}</code>\n` +
+          `💻 <b>Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
+          `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>`
+      );
+      return { ok: false, status: 'INVALID_KEY' };
+    }
+
+    const twoFa = await this.isTwoFactorEnabled();
+    if (!twoFa) {
+      const sessionToken = this.createSession(meta.ip, meta.userAgent);
+      await this.notifyAdmins(
+        botApi,
+        `🔐 <b>[WEB DASHBOARD LOGIN ALERT]</b>\n\n` +
+          `✅ មានការចូលប្រើប្រាស់ SOCHEAT Admin Portal ដោយជោគជ័យ។\n` +
+          `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
+          `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
+          `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`
+      );
+      return { ok: true, status: 'APPROVED', sessionToken };
+    }
+
+    // 2FA Approval Flow via Telegram Inline Buttons
+    const requestId = crypto.randomBytes(10).toString('hex');
+    this.pendingRequests.set(requestId, {
+      id: requestId,
+      status: 'PENDING',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      expiresAt: Date.now() + PENDING_2FA_TTL_MS,
+    });
+
+    const keyboard = new InlineKeyboard()
+      .text('✅ អនុញ្ញាតឱ្យចូល', `dashauth:approve:${requestId}`)
+      .text('❌ បដិសេធ', `dashauth:deny:${requestId}`);
+
+    await this.notifyAdmins(
+      botApi,
+      `🔑 <b>[សំណើសុំចូល WEB DASHBOARD (2FA APPROVAL)]</b>\n\n` +
+        `មានអ្នកកំពុងបញ្ចូល Secret Key ត្រឹមត្រូវ ដើម្បីបើក Web Dashboard៖\n` +
+        `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
+        `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
+        `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>\n\n` +
+        `<i>សូមចុចប៊ូតុងខាងក្រោមដើម្បីអនុញ្ញាត ឬបដិសេធ (ផុតកំណត់ក្នុង ២ នាទី)៖</i>`,
+      keyboard
+    );
+
+    return { ok: true, status: 'PENDING_2FA', requestId };
+  }
+
+  checkPending2FA(requestId: string): {
+    status: 'PENDING' | 'APPROVED' | 'DENIED' | 'EXPIRED';
+    sessionToken?: string;
+  } {
+    const req = this.pendingRequests.get(requestId);
+    if (!req) return { status: 'EXPIRED' };
+    if (Date.now() > req.expiresAt && req.status === 'PENDING') {
+      this.pendingRequests.delete(requestId);
+      return { status: 'EXPIRED' };
+    }
+    return { status: req.status, sessionToken: req.sessionToken };
+  }
+
+  resolvePending2FA(requestId: string, approve: boolean): boolean {
+    const req = this.pendingRequests.get(requestId);
+    if (!req || req.status !== 'PENDING' || Date.now() > req.expiresAt) {
+      return false;
+    }
+    if (approve) {
+      req.status = 'APPROVED';
+      req.sessionToken = this.createSession(req.ip, req.userAgent);
+    } else {
+      req.status = 'DENIED';
+    }
+    return true;
+  }
+}
+
+export const dashboardAuthService = new DashboardAuthService();

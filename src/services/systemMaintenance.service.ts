@@ -5,6 +5,7 @@ import { botSettingRepository } from '../database/repositories/botSetting.reposi
 import { reminderRepository } from '../database/repositories/reminder.repository.js';
 import { logger } from '../utils/logger.js';
 import { autoReplyService } from './autoReply.service.js';
+import { backupService } from './backup.service.js';
 import { channelArchiveService } from './channelArchive.service.js';
 import { rateLimitService } from './rateLimit.service.js';
 import { virusTotalService } from './virusTotal.service.js';
@@ -56,6 +57,7 @@ export interface CleanupResult {
 export class SystemMaintenanceService {
   private schedulerInterval: NodeJS.Timeout | null = null;
   private lastCleanupDateKey = '';
+  private lastBackupDateKey = '';
 
   /**
    * Queries PostgreSQL database storage size, row counts, and integration status.
@@ -270,6 +272,19 @@ export class SystemMaintenanceService {
         }
       } catch (err) {
         logger.warn({ err }, 'Auto-cleanup scheduler tick error');
+      }
+
+      // 3. Weekly Auto-Backup every Sunday at 02:00 AM ICT (UTC+7)
+      try {
+        const now = new Date();
+        const ict = new Date(now.getTime() + now.getTimezoneOffset() * 60000 + 7 * 3600000);
+        const dateKey = `${ict.getFullYear()}-${ict.getMonth() + 1}-${ict.getDate()}`;
+        if (ict.getDay() === 0 && ict.getHours() === 2 && ict.getMinutes() === 0 && this.lastBackupDateKey !== dateKey) {
+          this.lastBackupDateKey = dateKey;
+          await backupService.sendBackupToArchiveChannel(botApi, 'Weekly Auto-Backup (រៀងរាល់ថ្ងៃអាទិត្យ)');
+        }
+      } catch (err) {
+        logger.warn({ err }, 'Weekly auto-backup tick error');
       }
     }, 30000);
 

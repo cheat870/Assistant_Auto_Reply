@@ -5,13 +5,16 @@ import { auditLogger, logger } from '../utils/logger.js';
 import {
   handleAdminPanelCallback,
 } from './callbacks/adminPanel.callback.js';
+import { handleDashboardAuthCallback } from './callbacks/dashboardAuth.callback.js';
 import {
   handleLanguageCallback,
   handleModerationCallback,
 } from './callbacks/moderation.callback.js';
 import {
+  handle2FACommand,
   handleAdminCommand,
   handleArchiveCommand,
+  handleBackupCommand,
   handleBusyCommand,
   handleDailyReportCommand,
   handleLogsCommand,
@@ -114,6 +117,8 @@ export function createBot(): Bot<BotContext> {
   bot.command(['silent', 'autoreply'], requireAdmin, handleSilentCommand);
   bot.command('scan', requireAdmin, handleScanCommand);
   bot.command(['reminders', 'todo'], requireAdmin, handleRemindersCommand);
+  bot.command('backup', requireAdmin, handleBackupCommand);
+  bot.command('2fa', requireAdmin, handle2FACommand);
 
   // Keyword Management Commands
   bot.command('keywords', requireAdmin, handleKeywordsCommand);
@@ -132,6 +137,7 @@ export function createBot(): Bot<BotContext> {
   bot.callbackQuery(/^mod:/, handleModerationCallback);
   bot.callbackQuery(/^admin:/, handleAdminPanelCallback);
   bot.callbackQuery(/^lang:/, handleLanguageCallback);
+  bot.callbackQuery(/^dashauth:/, handleDashboardAuthCallback);
 
   // Message Handlers
   bot.on('business_connection', handleBusinessConnection);

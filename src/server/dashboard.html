@@ -2,8 +2,15 @@
 <html lang="km">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SOCHEAT Assistant - Security & Auto-Reply Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SOCHEAT Bot">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>SOCHEAT Assistant - Security & Silent Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -258,9 +265,26 @@
       border-radius: 9999px;
       transition: width 0.3s ease;
     }
+    .toast-banner {
+      position: fixed;
+      bottom: 1.5rem;
+      right: 1.5rem;
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid rgba(59, 130, 246, 0.5);
+      color: #fff;
+      padding: 0.9rem 1.25rem;
+      border-radius: 12px;
+      box-shadow: 0 15px 35px rgba(0,0,0,0.5);
+      z-index: 200;
+      font-size: 0.875rem;
+      max-width: 340px;
+      backdrop-filter: blur(12px);
+    }
   </style>
 </head>
 <body>
+
+  <div id="liveToast" class="toast-banner hidden"></div>
 
   <!-- Password Authentication Modal -->
   <div id="loginOverlay" class="login-overlay">
@@ -268,26 +292,30 @@
       <div style="font-size: 2.5rem; margin-bottom: 1rem;">🔐</div>
       <h2 style="margin-bottom: 0.5rem;">SOCHEAT Admin Portal</h2>
       <p style="color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.5rem;">សូមបញ្ចូល Secret Key ដើម្បីចូលដំណើរការ Dashboard</p>
-      <input type="password" id="authKeyInput" placeholder="Enter Secret Key..." style="width: 100%; margin-bottom: 1rem;">
-      <button class="btn" style="width: 100%;" onclick="attemptLogin()">ចូលដំណើរការ (Login)</button>
+      <input type="password" id="authKeyInput" placeholder="Enter Secret Key..." onkeydown="if(event.key==='Enter') attemptLogin()" style="width: 100%; margin-bottom: 1rem;">
+      <button class="btn" id="btnLoginSubmit" style="width: 100%;" onclick="attemptLogin()">ចូលដំណើរការ (Login)</button>
+      <div id="login2faBox" class="hidden" style="margin-top: 1rem; padding: 0.85rem; border-radius: 10px; background: rgba(59,130,246,0.12); border: 1px solid rgba(59,130,246,0.35); font-size: 0.84rem; color: #93c5fd;">
+        🔑 <b>កំពុងរង់ចាំការអនុញ្ញាត 2FA ពី Telegram...</b><br>សូមបើក Telegram ហើយចុចប៊ូតុង <b>«✅ អនុញ្ញាតឱ្យចូល»</b>
+      </div>
       <p id="loginError" style="color: var(--danger); font-size: 0.8rem; margin-top: 0.75rem;" class="hidden">លេខសម្ងាត់មិនត្រឹមត្រូវទេ!</p>
     </div>
   </div>
 
   <!-- Navbar -->
-  <nav class="navbar">
+  <nav class="navbar" style="flex-wrap: wrap; gap: 0.75rem;">
     <div class="logo">
       <span>🛡️ SOCHEAT Assistant</span>
-      <span class="badge">Live 24/7</span>
+      <span class="badge" id="liveBadge" style="cursor:pointer;" onclick="toggleLiveAutoRefresh()" title="ចុចដើម្បីបើក/បិទ Live Auto-Refresh (15s)">⚡ Live: OFF</span>
     </div>
-    <div class="nav-tabs">
+    <div class="nav-tabs" style="align-items: center;">
       <button class="nav-tab active" data-tab="overview" onclick="switchTab('overview')">📊 ស្ថិតិទូទៅ</button>
       <button class="nav-tab" data-tab="messages" onclick="switchTab('messages')">💬 ប្រវត្តិឆាត & កែសារ</button>
       <button class="nav-tab" data-tab="reminders" onclick="switchTab('reminders')">📅 កាលវិភាគ</button>
       <button class="nav-tab" data-tab="users" onclick="switchTab('users')">👥 អ្នកប្រើប្រាស់</button>
       <button class="nav-tab" data-tab="deleted" onclick="switchTab('deleted')">🗑️ សារដែលគេលុប</button>
-      <button class="nav-tab" data-tab="threats" onclick="switchTab('threats')">🚨 សន្តិសុខ</button>
+      <button class="nav-tab" data-tab="threats" onclick="switchTab('threats')">🚨 សន្តិសុខ & Domains</button>
       <button class="nav-tab" data-tab="keywords" onclick="switchTab('keywords')">⚙️ ការឆ្លើយតប</button>
+      <button class="nav-tab" style="color:#f87171; border:1px solid rgba(239,68,68,0.25);" onclick="logoutDashboard()" title="ចាកចេញពីគណនី Dashboard">🚪 Logout</button>
     </div>
   </nav>
 
@@ -442,6 +470,43 @@
           </select>
           <button class="btn" onclick="saveAutoCleanupSchedule()" style="background: rgba(59, 130, 246, 0.25); border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.85rem;">💾 រក្សាទុក Auto</button>
           <button class="btn btn-danger" onclick="runCleanupNow()" id="btnRunCleanup" style="font-size: 0.85rem;">🗑️ សម្អាតឥឡូវនេះ</button>
+        </div>
+      </div>
+
+      <!-- Dashboard Security (2FA + Change Key) & Full Backup Card -->
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.25rem;">
+        <div class="card" style="margin-bottom: 0;">
+          <div class="card-header">
+            <h3 class="card-title">🔐 សុវត្ថិភាព Web Portal (2FA & Secret Key)</h3>
+          </div>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 1rem; padding: 0.75rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border);">
+            <div>
+              <div style="font-size: 0.88rem; font-weight: 600;">🔑 Telegram One-Click 2FA</div>
+              <div style="font-size: 0.78rem; color: var(--text-muted);">តម្រូវឱ្យចុចអនុញ្ញាតក្នុង Telegram មុនចូល Dashboard</div>
+            </div>
+            <button class="btn" id="btnToggle2FA" onclick="toggleDashboard2FA()" style="font-size: 0.8rem;">កំពុងពិនិត្យ...</button>
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <input type="password" id="newSecretKeyInput" placeholder="ប្តូរ Secret Key ថ្មី (យ៉ាងតិច ៦ តួ)..." style="flex: 1; font-size: 0.85rem;">
+            <button class="btn" onclick="changeDashboardKey()" style="font-size: 0.85rem;">🔑 ប្តូរ Key</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 0;">
+          <div class="card-header">
+            <h3 class="card-title">💾 Backup & Restore (.JSON)</h3>
+          </div>
+          <p style="color: var(--text-muted); font-size: 0.82rem; margin-bottom: 0.9rem;">
+            ប្រព័ន្ធបាញ់ Backup ស្វ័យប្រវត្តិរៀងរាល់ <b>ថ្ងៃអាទិត្យ ម៉ោង 2:00 ទៀបភ្លឺ</b> ចូល Archive Channel ។
+          </p>
+          <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
+            <button class="btn" onclick="downloadFullBackup()" style="background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.4); color: #34d399; font-size: 0.82rem;">📥 ទាញយក .JSON</button>
+            <button class="btn" onclick="sendBackupToTelegram()" id="btnSendBackupTg" style="font-size: 0.82rem;">📤 បាញ់ចូល Telegram</button>
+            <label class="btn" style="background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 0.82rem; cursor: pointer;">
+              ♻️ Restore ពី File
+              <input type="file" id="restoreBackupFile" accept=".json,application/json" class="hidden" onchange="restoreFromBackupFile(this)">
+            </label>
+          </div>
         </div>
       </div>
     </div>
@@ -608,6 +673,40 @@
           </tbody>
         </table>
       </div>
+
+      <!-- Domain Blacklist & Whitelist Manager -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🚫 បញ្ជីខ្មៅ & បញ្ជីស សម្រាប់ Website (Domain Blacklist & Whitelist)</h3>
+            <p style="color: var(--text-muted); font-size: 0.82rem; margin-top: 0.25rem;">
+              ដាក់ Domain បោកប្រាស់ចូល Blacklist ដើម្បីឱ្យលោត Alert ភ្លាមៗ ឬដាក់ Website ទុកចិត្តចូល Whitelist កុំឱ្យព្រមានច្រឡំ
+            </p>
+          </div>
+        </div>
+        <div class="form-group">
+          <input type="text" id="domainInput" placeholder="ឧទាហរណ៍: scam-site.xyz ឬ ababank.com..." style="flex: 2;">
+          <select id="domainRuleTypeSelect">
+            <option value="BLACKLIST">🚫 Blacklist (ហាមឃាត់ / Alert)</option>
+            <option value="WHITELIST">✅ Whitelist (ទុកចិត្ត / Safe)</option>
+          </select>
+          <input type="text" id="domainNoteInput" placeholder="កំណត់ចំណាំ (optional)..." style="flex: 1;">
+          <button class="btn" onclick="addDomainRule()">➕ បន្ថែម Domain</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Domain</th>
+              <th>ប្រភេទ</th>
+              <th>ចំណាំ</th>
+              <th>សកម្មភាព</th>
+            </tr>
+          </thead>
+          <tbody id="domainsBody">
+            <tr><td colspan="4" style="text-align: center; color: var(--text-muted);">កំពុងទាញយក...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- Tab 4: Keywords & Settings -->
@@ -651,32 +750,130 @@
 
   <script>
     let authToken = localStorage.getItem('socheat_dashboard_token') || '';
+    let sessionToken = localStorage.getItem('socheat_dashboard_session') || '';
+    let loginPollTimer = null;
+    let liveRefreshTimer = null;
+    let liveAutoEnabled = localStorage.getItem('socheat_live_auto') === 'true';
+    let lastKnownStats = null;
+
+    function getAuthHeaders(extra = {}) {
+      const headers = { ...extra };
+      if (sessionToken) headers['x-dashboard-session'] = sessionToken;
+      if (authToken) headers['x-dashboard-key'] = authToken;
+      return headers;
+    }
 
     function checkAuth() {
-      if (authToken) {
-        document.getElementById('loginOverlay').classList.add('hidden');
-        loadAllData();
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+      updateLiveBadgeUI();
+
+      if (sessionToken || authToken) {
+        fetch('/api/dashboard/stats', { headers: getAuthHeaders() })
+          .then(res => {
+            if (!res.ok) throw new Error('Unauthorized');
+            document.getElementById('loginOverlay').classList.add('hidden');
+            loadAllData();
+            if (liveAutoEnabled) startLivePolling();
+          })
+          .catch(() => {
+            sessionToken = '';
+            authToken = '';
+            localStorage.removeItem('socheat_dashboard_session');
+            localStorage.removeItem('socheat_dashboard_token');
+            document.getElementById('loginOverlay').classList.remove('hidden');
+          });
       } else {
         document.getElementById('loginOverlay').classList.remove('hidden');
       }
     }
 
-    function attemptLogin() {
+    async function attemptLogin() {
       const input = document.getElementById('authKeyInput').value.trim();
+      const errEl = document.getElementById('loginError');
+      const twoFaBox = document.getElementById('login2faBox');
+      const btn = document.getElementById('btnLoginSubmit');
       if (!input) return;
-      authToken = input;
-      localStorage.setItem('socheat_dashboard_token', input);
-      fetch('/api/dashboard/stats', { headers: { 'x-dashboard-key': authToken } })
-        .then(res => {
-          if (!res.ok) throw new Error();
-          document.getElementById('loginOverlay').classList.add('hidden');
-          loadAllData();
-        })
-        .catch(() => {
-          document.getElementById('loginError').classList.remove('hidden');
-          localStorage.removeItem('socheat_dashboard_token');
-          authToken = '';
+
+      errEl.classList.add('hidden');
+      twoFaBox.classList.add('hidden');
+      btn.disabled = true;
+
+      try {
+        const res = await fetch('/api/dashboard/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: input }),
         });
+        const data = await res.json();
+
+        if (!res.ok || !data.ok) {
+          errEl.innerText = data.error || 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!';
+          errEl.classList.remove('hidden');
+          btn.disabled = false;
+          return;
+        }
+
+        if (data.status === 'APPROVED' && data.sessionToken) {
+          sessionToken = data.sessionToken;
+          authToken = input;
+          localStorage.setItem('socheat_dashboard_session', sessionToken);
+          localStorage.setItem('socheat_dashboard_token', authToken);
+          document.getElementById('loginOverlay').classList.add('hidden');
+          btn.disabled = false;
+          loadAllData();
+          if (liveAutoEnabled) startLivePolling();
+          return;
+        }
+
+        if (data.status === 'PENDING_2FA' && data.requestId) {
+          twoFaBox.classList.remove('hidden');
+          if (loginPollTimer) clearInterval(loginPollTimer);
+          loginPollTimer = setInterval(async () => {
+            try {
+              const stRes = await fetch('/api/dashboard/auth/status?id=' + encodeURIComponent(data.requestId));
+              const st = await stRes.json();
+              if (st.status === 'APPROVED' && st.sessionToken) {
+                clearInterval(loginPollTimer);
+                sessionToken = st.sessionToken;
+                authToken = input;
+                localStorage.setItem('socheat_dashboard_session', sessionToken);
+                localStorage.setItem('socheat_dashboard_token', authToken);
+                twoFaBox.classList.add('hidden');
+                document.getElementById('loginOverlay').classList.add('hidden');
+                btn.disabled = false;
+                loadAllData();
+                if (liveAutoEnabled) startLivePolling();
+              } else if (st.status === 'DENIED' || st.status === 'EXPIRED') {
+                clearInterval(loginPollTimer);
+                twoFaBox.classList.add('hidden');
+                errEl.innerText = st.status === 'DENIED' ? '❌ ការចូលត្រូវបានបដិសេធតាម Telegram!' : '⏰ សំណើ 2FA ផុតកំណត់ សូមសាកម្តងទៀត!';
+                errEl.classList.remove('hidden');
+                btn.disabled = false;
+              }
+            } catch (e) {}
+          }, 2000);
+        }
+      } catch (e) {
+        errEl.innerText = '❌ មិនអាចតភ្ជាប់ទៅកាន់ Server';
+        errEl.classList.remove('hidden');
+        btn.disabled = false;
+      }
+    }
+
+    async function logoutDashboard() {
+      if (!confirm('តើអ្នកចង់ចាកចេញ (Logout) ពី Dashboard ឥឡូវនេះមែនទេ?')) return;
+      try {
+        await fetch('/api/dashboard/auth/logout', { method: 'POST', headers: getAuthHeaders() });
+      } catch (e) {}
+      sessionToken = '';
+      authToken = '';
+      localStorage.removeItem('socheat_dashboard_session');
+      localStorage.removeItem('socheat_dashboard_token');
+      if (liveRefreshTimer) clearInterval(liveRefreshTimer);
+      document.getElementById('authKeyInput').value = '';
+      document.getElementById('loginOverlay').classList.remove('hidden');
     }
 
     function switchTab(tab) {
@@ -692,13 +889,14 @@
       if (tab === 'users') loadUsers();
       if (tab === 'messages') loadMessages();
       if (tab === 'reminders') loadReminders();
-      if (tab === 'overview') loadSystemHealth();
+      if (tab === 'threats') loadDomains();
+      if (tab === 'overview') { loadSystemHealth(); loadSecuritySettings(); }
     }
 
     let allUsers = [];
 
     async function loadUsers() {
-      const headers = { 'x-dashboard-key': authToken };
+      const headers = getAuthHeaders();
       const tbody = document.getElementById('usersBody');
       try {
         const users = await fetch('/api/dashboard/users', { headers }).then(r => r.json());
@@ -767,7 +965,7 @@
 
     async function loadSettings() {
       try {
-        const res = await fetch('/api/dashboard/settings', { headers: { 'x-dashboard-key': authToken } });
+        const res = await fetch('/api/dashboard/settings', { headers: getAuthHeaders() });
         if (!res.ok) return;
         const data = await res.json();
         currentAutoReplyEnabled = !!data.autoReplyEnabled;
@@ -799,12 +997,12 @@
       try {
         await fetch('/api/dashboard/settings', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ key: 'AUTO_REPLY_ENABLED', value: nextState ? 'true' : 'false' })
         });
         await fetch('/api/dashboard/settings', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ key: 'BUSY_MODE', value: nextState ? 'true' : 'false' })
         });
         await loadSettings();
@@ -815,17 +1013,29 @@
     }
 
     async function loadAllData() {
-      const headers = { 'x-dashboard-key': authToken };
+      const headers = getAuthHeaders();
       loadUsers();
       loadDailyStats();
       loadSettings();
       loadSystemHealth();
+      loadSecuritySettings();
       loadMessages();
       loadReminders();
+      loadDomains();
       
       // Stats
       try {
         const stats = await fetch('/api/dashboard/stats', { headers }).then(r => r.json());
+        if (lastKnownStats) {
+          if ((stats.deletedMessagesCount || 0) > (lastKnownStats.deletedMessagesCount || 0)) {
+            showLiveToast('🗑️ មានសារថ្មីទើបត្រូវបានគេលុប! (រក្សាទុករួចរាល់)');
+            playNotificationChime();
+          } else if ((stats.filesAnalyzedCount || 0) > (lastKnownStats.filesAnalyzedCount || 0)) {
+            showLiveToast('🛡️ មានឯកសារថ្មីទើបត្រូវបានស្កេន!');
+            playNotificationChime();
+          }
+        }
+        lastKnownStats = stats;
         document.getElementById('statUsers').innerText = stats.usersCount?.toLocaleString() || '0';
         document.getElementById('statMessages').innerText = stats.messagesCount?.toLocaleString() || '0';
         document.getElementById('statReplies').innerText = stats.autoRepliesCount?.toLocaleString() || '0';
@@ -889,7 +1099,7 @@
     }
 
     async function loadDailyStats() {
-      const headers = { 'x-dashboard-key': authToken };
+      const headers = getAuthHeaders();
       try {
         const stats = await fetch('/api/dashboard/daily-stats', { headers }).then(r => r.json());
         const usersEl = document.getElementById('dailyUsers');
@@ -924,7 +1134,7 @@
       try {
         const res = await fetch('/api/dashboard/trigger-daily-report', {
           method: 'POST',
-          headers: { 'x-dashboard-key': authToken }
+          headers: getAuthHeaders()
         });
         if (res.ok) {
           alert('✅ បានផ្ញើរបាយការណ៍សង្ខេប (Daily Digest) ទៅកាន់ Telegram របស់អ្នករួចរាល់ហើយ!');
@@ -944,7 +1154,7 @@
     async function exportCsv(endpoint, defaultFilename) {
       try {
         const res = await fetch(endpoint, {
-          headers: { 'x-dashboard-key': authToken }
+          headers: getAuthHeaders()
         });
         if (!res.ok) {
           alert('❌ បរាជ័យក្នុងការទាញយក CSV (សូម Login ម្តងទៀត)');
@@ -972,7 +1182,7 @@
 
       await fetch('/api/dashboard/keywords', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ keyword: kw, reply, matchType }),
       });
 
@@ -985,7 +1195,7 @@
       if (!confirm('តើអ្នកប្រាកដជាចង់លុប Keyword នេះមែនទេ?')) return;
       await fetch('/api/dashboard/keywords/' + id, {
         method: 'DELETE',
-        headers: { 'x-dashboard-key': authToken },
+        headers: getAuthHeaders(),
       });
       loadAllData();
     }
@@ -1029,7 +1239,7 @@
 
       try {
         const list = await fetch('/api/dashboard/messages?' + params.toString(), {
-          headers: { 'x-dashboard-key': authToken }
+          headers: getAuthHeaders()
         }).then(r => r.json());
 
         if (!Array.isArray(list) || list.length === 0) {
@@ -1076,7 +1286,7 @@
       if (!tbody) return;
       try {
         const list = await fetch('/api/dashboard/reminders', {
-          headers: { 'x-dashboard-key': authToken }
+          headers: getAuthHeaders()
         }).then(r => r.json());
 
         if (!Array.isArray(list) || list.length === 0) {
@@ -1121,7 +1331,7 @@
       const dueAt = dueRaw ? new Date(dueRaw).toISOString() : null;
       await fetch('/api/dashboard/reminders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ title, dueAt, details }),
       });
 
@@ -1135,7 +1345,7 @@
     async function toggleReminder(id, isCompleted) {
       await fetch('/api/dashboard/reminders/' + id, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ isCompleted }),
       });
       loadReminders();
@@ -1145,7 +1355,7 @@
       if (!confirm('លុបកាលវិភាគនេះមែនទេ?')) return;
       await fetch('/api/dashboard/reminders/' + id, {
         method: 'DELETE',
-        headers: { 'x-dashboard-key': authToken },
+        headers: getAuthHeaders(),
       });
       loadReminders();
     }
@@ -1153,7 +1363,7 @@
     async function loadSystemHealth() {
       try {
         const res = await fetch('/api/dashboard/system-health', {
-          headers: { 'x-dashboard-key': authToken }
+          headers: getAuthHeaders()
         });
         if (!res.ok) return;
         const h = await res.json();
@@ -1199,7 +1409,7 @@
       const days = Number(document.getElementById('autoCleanupScheduleSelect')?.value || 0);
       const res = await fetch('/api/dashboard/cleanup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ autoCleanupDays: days, runNow: false }),
       });
       if (res.ok) {
@@ -1216,7 +1426,7 @@
       try {
         const res = await fetch('/api/dashboard/cleanup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ retentionDays: days, runNow: true, keepImportant: true }),
         });
         const data = await res.json();
@@ -1244,7 +1454,7 @@
       try {
         const res = await fetch('/api/dashboard/scan-url', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ url: urlVal }),
         });
         const s = await res.json();
@@ -1273,6 +1483,236 @@
       } finally {
         if (btn) { btn.disabled = false; btn.innerText = '🔍 ស្កេន Link ឥឡូវនេះ'; }
       }
+    }
+
+    let currentTwoFactorEnabled = false;
+
+    async function loadSecuritySettings() {
+      try {
+        const res = await fetch('/api/dashboard/security-settings', { headers: getAuthHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        currentTwoFactorEnabled = !!data.twoFactorEnabled;
+        const btn = document.getElementById('btnToggle2FA');
+        if (btn) {
+          btn.innerText = currentTwoFactorEnabled ? '🔐 2FA: បើក (ON)' : '⚪ 2FA: បិទ (OFF)';
+          btn.style.background = currentTwoFactorEnabled ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255,255,255,0.08)';
+          btn.style.color = currentTwoFactorEnabled ? '#34d399' : '#fff';
+        }
+      } catch (e) {}
+    }
+
+    async function toggleDashboard2FA() {
+      const next = !currentTwoFactorEnabled;
+      const msg = next
+        ? 'បើក Telegram 2FA Approval? រាល់ពេល Login Dashboard ត្រូវចុចអនុញ្ញាតក្នុង Telegram ជាមុន!'
+        : 'បិទ Telegram 2FA Approval?';
+      if (!confirm(msg)) return;
+      const res = await fetch('/api/dashboard/security-settings', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ twoFactorEnabled: next }),
+      });
+      if (res.ok) {
+        loadSecuritySettings();
+        showLiveToast(next ? '🔐 បានបើក Telegram 2FA Approval!' : '🔓 បានបិទ Telegram 2FA!');
+      }
+    }
+
+    async function changeDashboardKey() {
+      const input = document.getElementById('newSecretKeyInput');
+      const newKey = (input?.value || '').trim();
+      if (newKey.length < 6) {
+        alert('⚠️ Secret Key ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ!');
+        return;
+      }
+      if (!confirm('ប្តូរ Secret Key ថ្មី? អ្នកនឹងត្រូវ Login ម្តងទៀតដោយប្រើ Key ថ្មី!')) return;
+
+      const res = await fetch('/api/dashboard/security-settings', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ newSecretKey: newKey }),
+      });
+      if (res.ok) {
+        alert('✅ បានប្តូរ Secret Key ថ្មីដោយជោគជ័យ! សូម Login ម្តងទៀត។');
+        input.value = '';
+        sessionToken = '';
+        authToken = '';
+        localStorage.removeItem('socheat_dashboard_session');
+        localStorage.removeItem('socheat_dashboard_token');
+        document.getElementById('loginOverlay').classList.remove('hidden');
+      } else {
+        const d = await res.json().catch(() => ({}));
+        alert('❌ ' + (d.error || 'បរាជ័យ'));
+      }
+    }
+
+    async function downloadFullBackup() {
+      await exportCsv('/api/dashboard/backup/download', `socheat_backup_${new Date().toISOString().slice(0, 10)}.json`);
+    }
+
+    async function sendBackupToTelegram() {
+      const btn = document.getElementById('btnSendBackupTg');
+      if (btn) { btn.disabled = true; btn.innerText = '⏳ កំពុងផ្ញើ...'; }
+      try {
+        const res = await fetch('/api/dashboard/backup/send-telegram', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showLiveToast('💾 បានបាញ់ File Backup (.JSON) ចូល Private Archive Channel!');
+        } else {
+          alert('⚠️ មិនអាចផ្ញើ Backup ចូល Channel បានទេ (សូមពិនិត្យ Archive Channel ID)');
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '📤 បាញ់ចូល Telegram'; }
+      }
+    }
+
+    async function restoreFromBackupFile(input) {
+      const file = input.files?.[0];
+      if (!file) return;
+      if (!confirm(`តើអ្នកចង់ Restore ទិន្នន័យពីឯកសារ "${file.name}" ចូល Database មែនទេ?`)) {
+        input.value = '';
+        return;
+      }
+      try {
+        const text = await file.text();
+        const json = JSON.parse(text);
+        const res = await fetch('/api/dashboard/backup/restore', {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(json),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          alert(`✅ Restore ជោគជ័យ! (Users: ${data.restored.users}, Messages: ${data.restored.messages}, Reminders: ${data.restored.reminders})`);
+          loadAllData();
+        } else {
+          alert('❌ Error: ' + (data.error || 'Invalid backup file'));
+        }
+      } catch (e) {
+        alert('❌ ឯកសារ JSON មិនត្រឹមត្រូវទេ');
+      } finally {
+        input.value = '';
+      }
+    }
+
+    async function loadDomains() {
+      const tbody = document.getElementById('domainsBody');
+      if (!tbody) return;
+      try {
+        const list = await fetch('/api/dashboard/domains', { headers: getAuthHeaders() }).then(r => r.json());
+        if (!Array.isArray(list) || list.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">មិនទាន់មាន Domain ក្នុង Blacklist ឬ Whitelist ឡើយ។</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map(r => {
+          const badge = r.ruleType === 'BLACKLIST'
+            ? '<span class="tag tag-danger">🚫 BLACKLIST</span>'
+            : '<span class="tag tag-success">✅ WHITELIST</span>';
+          return `
+            <tr>
+              <td><code>${escapeHtml(r.domain)}</code></td>
+              <td>${badge}</td>
+              <td style="color: var(--text-muted);">${escapeHtml(r.note || '-')}</td>
+              <td><button class="btn btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="deleteDomainRule('${r.id}')">🗑️</button></td>
+            </tr>
+          `;
+        }).join('');
+      } catch (e) {}
+    }
+
+    async function addDomainRule() {
+      const domain = document.getElementById('domainInput')?.value.trim();
+      const ruleType = document.getElementById('domainRuleTypeSelect')?.value || 'BLACKLIST';
+      const note = document.getElementById('domainNoteInput')?.value.trim();
+      if (!domain) return;
+
+      const res = await fetch('/api/dashboard/domains', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ domain, ruleType, note }),
+      });
+      if (res.ok) {
+        document.getElementById('domainInput').value = '';
+        document.getElementById('domainNoteInput').value = '';
+        loadDomains();
+        showLiveToast(`🌐 បានរក្សាទុក ${domain} ចូល ${ruleType}`);
+      } else {
+        alert('❌ បរាជ័យក្នុងការបន្ថែម Domain');
+      }
+    }
+
+    async function deleteDomainRule(id) {
+      if (!confirm('លុប Domain rule នេះមែនទេ?')) return;
+      await fetch('/api/dashboard/domains/' + id, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      });
+      loadDomains();
+    }
+
+    function updateLiveBadgeUI() {
+      const b = document.getElementById('liveBadge');
+      if (!b) return;
+      if (liveAutoEnabled) {
+        b.innerText = '🟢 Live 15s: ON';
+        b.style.background = 'rgba(16, 185, 129, 0.25)';
+        b.style.color = '#34d399';
+      } else {
+        b.innerText = '⚡ Live: OFF';
+        b.style.background = 'rgba(59, 130, 246, 0.2)';
+        b.style.color = '#60a5fa';
+      }
+    }
+
+    function toggleLiveAutoRefresh() {
+      liveAutoEnabled = !liveAutoEnabled;
+      localStorage.setItem('socheat_live_auto', String(liveAutoEnabled));
+      updateLiveBadgeUI();
+      if (liveAutoEnabled) {
+        startLivePolling();
+        showLiveToast('🟢 បានបើក Live Auto-Refresh រៀងរាល់ ១៥ វិនាទី!');
+      } else {
+        if (liveRefreshTimer) clearInterval(liveRefreshTimer);
+        showLiveToast('⚪ បានបិទ Live Auto-Refresh');
+      }
+    }
+
+    function startLivePolling() {
+      if (liveRefreshTimer) clearInterval(liveRefreshTimer);
+      liveRefreshTimer = setInterval(() => {
+        if (!document.getElementById('loginOverlay').classList.contains('hidden')) return;
+        loadAllData();
+      }, 15000);
+    }
+
+    function showLiveToast(msg) {
+      const el = document.getElementById('liveToast');
+      if (!el) return;
+      el.innerText = msg;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 4500);
+    }
+
+    function playNotificationChime() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, ctx.currentTime);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.35);
+      } catch (e) {}
     }
 
     function escapeHtml(text) {

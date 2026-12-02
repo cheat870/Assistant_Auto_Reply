@@ -7,8 +7,10 @@ import { getChatLanguage, t } from '../../i18n/index.js';
 import { adminService } from '../../services/admin.service.js';
 import { aiService } from '../../services/ai.service.js';
 import { autoReplyService } from '../../services/autoReply.service.js';
+import { backupService } from '../../services/backup.service.js';
 import { channelArchiveService } from '../../services/channelArchive.service.js';
 import { dailyReportService } from '../../services/dailyReport.service.js';
+import { dashboardAuthService } from '../../services/dashboardAuth.service.js';
 import { linkScannerService } from '../../services/linkScanner.service.js';
 import type { BotContext } from '../../types/index.js';
 import { getAdminPanelKeyboard } from '../keyboards/admin.keyboard.js';
@@ -466,5 +468,60 @@ export async function handleRemindersCommand(ctx: BotContext): Promise<void> {
   }
 
   await ctx.reply(lines.join('\n'), { parse_mode: 'HTML' });
+}
+
+/**
+ * Command /backup
+ * Immediately generates a full JSON database backup and sends it to the Private Archive Channel.
+ */
+export async function handleBackupCommand(ctx: BotContext): Promise<void> {
+  await ctx.reply('💾 <i>កំពុងរៀបចំ Full Backup (.JSON) និងបាញ់ចូល Archive Channel...</i>', { parse_mode: 'HTML' });
+  try {
+    const ok = await backupService.sendBackupToArchiveChannel(ctx.api, 'Manual Backup Command');
+    if (ok) {
+      await ctx.reply('✅ <b>បានផ្ញើ File Backup (.JSON) ដោយជោគជ័យ!</b>', { parse_mode: 'HTML' });
+    } else {
+      await ctx.reply('⚠️ <b>មិនអាចផ្ញើ Backup បានទេ</b> (សូមពិនិត្យ Archive Channel ID)។', { parse_mode: 'HTML' });
+    }
+  } catch (err) {
+    await ctx.reply('❌ <b>បរាជ័យក្នុងការបង្កើត Backup។</b>', { parse_mode: 'HTML' });
+  }
+}
+
+/**
+ * Command /2fa [on|off]
+ * Toggles Telegram One-Click 2FA Approval for Web Dashboard logins.
+ */
+export async function handle2FACommand(ctx: BotContext): Promise<void> {
+  const rawText = ctx.message?.text?.trim() || '';
+  const arg = rawText.replace(/^\/2fa(@\S+)?\s*/i, '').trim().toLowerCase();
+
+  if (arg === 'on' || arg === 'true') {
+    await dashboardAuthService.setTwoFactorEnabled(true);
+    await ctx.reply(
+      `🔐 <b>បានបើក Telegram 2FA Approval សម្រាប់ Web Dashboard រួចរាល់!</b>\n\n` +
+      `រាល់ពេលមានអ្នកបញ្ចូល Secret Key លើ Web Dashboard លោកអ្នកត្រូវចុច <b>«✅ អនុញ្ញាតឱ្យចូល»</b> ក្នុង Telegram សិន ទើបបើកបាន។`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  if (arg === 'off' || arg === 'false') {
+    await dashboardAuthService.setTwoFactorEnabled(false);
+    await ctx.reply(
+      `🔓 <b>បានបិទ Telegram 2FA Approval ហើយ!</b>\n\n` +
+      `ឥឡូវនេះអាច Login Web Dashboard ដោយប្រើ Secret Key ផ្ទាល់បាន (ប៉ុន្តែ Login Alert នៅតែផ្ញើដំណឹងមកជានិច្ច)។`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  const enabled = await dashboardAuthService.isTwoFactorEnabled();
+  await ctx.reply(
+    `🔐 <b>ស្ថានភាព Web Dashboard 2FA Approval៖</b> ${enabled ? '✅ កំពុងបើក (ON)' : '⚪ កំពុងបិទ (OFF)'}\n\n` +
+    `• <code>/2fa on</code> — បើកការអនុញ្ញាតតាម Telegram មុនចូល Dashboard\n` +
+    `• <code>/2fa off</code> — បិទ 2FA`,
+    { parse_mode: 'HTML' }
+  );
 }
 

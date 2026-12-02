@@ -1,3 +1,4 @@
+import { domainRuleRepository } from '../database/repositories/domainRule.repository.js';
 import { logger } from '../utils/logger.js';
 import { virusTotalService } from './virusTotal.service.js';
 
@@ -14,6 +15,7 @@ export interface UrlScanResult {
   redirectHops: number;
   domainAgeDays?: number;
   domainCreatedAt?: string;
+  whitelisted?: boolean;
   isMaliciousOrPhishing: boolean;
   threatType?:
     | 'TELEGRAM_PHISHING'
@@ -21,6 +23,7 @@ export interface UrlScanResult {
     | 'VIRUSTOTAL_MALICIOUS'
     | 'SUSPICIOUS_IP'
     | 'NEW_DOMAIN'
+    | 'BLACKLISTED_DOMAIN'
     | 'PUNYCODE';
   riskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
   detectionReason?: string;
@@ -261,6 +264,37 @@ export class LinkScannerService {
       const parsed = new URL(resolvedUrl);
       const hostname = parsed.hostname.toLowerCase();
       const rootDomain = this.getRootDomain(hostname);
+
+      // 0. Personal Blacklist & Whitelist Check
+      try {
+        const domainRule = await domainRuleRepository.findMatchingRule(hostname);
+        if (domainRule?.ruleType === 'BLACKLIST') {
+          return {
+            url: targetUrl,
+            resolvedUrl,
+            wasShortened,
+            redirectHops: hops,
+            isMaliciousOrPhishing: true,
+            threatType: 'BLACKLISTED_DOMAIN',
+            riskLevel: 'CRITICAL',
+            detectionReason: `Domain ${domainRule.domain} ស្ថិតក្នុងបញ្ជីខ្មៅ (Personal Blacklist)${domainRule.note ? `: ${domainRule.note}` : '!'}`,
+          };
+        }
+        if (domainRule?.ruleType === 'WHITELIST') {
+          return {
+            url: targetUrl,
+            resolvedUrl,
+            wasShortened,
+            redirectHops: hops,
+            whitelisted: true,
+            isMaliciousOrPhishing: false,
+            riskLevel: 'LOW',
+            detectionReason: `Domain ${domainRule.domain} ស្ថិតក្នុងបញ្ជីសដែលទុកចិត្ត (Whitelisted)`,
+          };
+        }
+      } catch {
+        // Ignore if database unavailable (e.g., offline unit tests)
+      }
 
       // 1. Punycode / Homograph IDN check
       if (hostname.includes('xn--')) {
