@@ -16,6 +16,8 @@ import {
   handleDailyReportCommand,
   handleLogsCommand,
   handlePendingCommand,
+  handleRemindersCommand,
+  handleScanCommand,
   handleSettingsCommand,
   handleSilentCommand,
   handleStatsCommand,
@@ -110,6 +112,8 @@ export function createBot(): Bot<BotContext> {
   bot.command('users', requireAdmin, handleUsersCommand);
   bot.command(['report', 'daily'], requireAdmin, handleDailyReportCommand);
   bot.command(['silent', 'autoreply'], requireAdmin, handleSilentCommand);
+  bot.command('scan', requireAdmin, handleScanCommand);
+  bot.command(['reminders', 'todo'], requireAdmin, handleRemindersCommand);
 
   // Keyword Management Commands
   bot.command('keywords', requireAdmin, handleKeywordsCommand);

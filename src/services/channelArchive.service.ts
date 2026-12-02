@@ -137,7 +137,7 @@ export class ChannelArchiveService {
   async archiveSecurityThreat(
     botApi: Api,
     threat: {
-      type: 'MALWARE_FILE' | 'PHISHING_LINK' | 'MALICIOUS_QR';
+      type: 'MALWARE_FILE' | 'PHISHING_LINK' | 'MALICIOUS_QR' | 'SCAM_MESSAGE';
       title: string;
       item: string;
       riskLevel: string;

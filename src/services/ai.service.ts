@@ -30,6 +30,25 @@ export interface QrCodeAnalysis {
   summaryKhmer: string;
 }
 
+export interface ScamDetectionResult {
+  isScamOrOtpTheft: boolean;
+  scamCategory: 'OTP_THEFT' | 'IMPERSONATION' | 'FAKE_BANK_SUPPORT' | 'FINANCIAL_SCAM' | 'NONE';
+  riskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  reasonKhmer: string;
+}
+
+export interface ExtractedReminderResult {
+  hasScheduleOrTodo: boolean;
+  title?: string;
+  details?: string;
+  dueIsoUtc?: string | null;
+}
+
+export interface SilentTextAnalysis {
+  scam: ScamDetectionResult;
+  reminder: ExtractedReminderResult;
+}
+
 export class AiService {
   private client: GoogleGenAI | null = null;
 
@@ -335,6 +354,167 @@ If NO QR code is found in the image, output:
     } catch (err) {
       logger.error({ err }, 'Gemini AI QR Code Analysis failed');
       return null;
+    }
+  }
+
+  /**
+   * Fast deterministic check for high-confidence OTP theft / account takeover phrases.
+   */
+  detectHeuristicScam(text: string): ScamDetectionResult {
+    const lower = text.toLowerCase();
+
+    const otpTriggers = [
+      'send me the code',
+      'send code',
+      'verification code',
+      'login code',
+      'telegram code',
+      'otp',
+      '2fa code',
+      'កូដ otp',
+      'លេខកូដផ្ទៀងផ្ទាត់',
+      'ផ្ញើកូដ',
+      'កូដ telegram',
+      'សុំកូដ',
+      'កូដ ៥ ខ្ទង់',
+      'កូដ 5 ខ្ទង់',
+      'កូដ 6 ខ្ទង់',
+    ];
+
+    if (otpTriggers.some(t => lower.includes(t))) {
+      return {
+        isScamOrOtpTheft: true,
+        scamCategory: 'OTP_THEFT',
+        riskLevel: 'CRITICAL',
+        reasonKhmer:
+          'សារនេះមានសញ្ញាស្នើសុំលេខកូដសម្ងាត់ (OTP / Verification Code) — ហាមផ្តល់លេខកូដ Telegram ឬធនាគារទៅឱ្យនរណាម្នាក់ជាដាច់ខាត!',
+      };
+    }
+
+    const impersonationTriggers = [
+      'account will be suspended',
+      'account suspended',
+      'verify your telegram',
+      'aba support',
+      'wing support',
+      'គណនីរបស់អ្នកត្រូវបានផ្អាក',
+      'គណនីមានបញ្ហា',
+      'ឈ្នះរង្វាន់',
+    ];
+
+    if (impersonationTriggers.some(t => lower.includes(t))) {
+      return {
+        isScamOrOtpTheft: true,
+        scamCategory: 'FAKE_BANK_SUPPORT',
+        riskLevel: 'HIGH',
+        reasonKhmer:
+          'សារនេះមានលក្ខណៈបន្លំជាបុគ្គលិកគាំទ្រ (Fake Support / Account Suspension Scam)។ សូមប្រុងប្រយ័ត្នខ្ពស់!',
+      };
+    }
+
+    return {
+      isScamOrOtpTheft: false,
+      scamCategory: 'NONE',
+      riskLevel: 'LOW',
+      reasonKhmer: '',
+    };
+  }
+
+  /**
+   * Silently analyzes incoming personal text in ONE Gemini pass for:
+   * 1) Social engineering / Scam / OTP Theft detection
+   * 2) Appointment / Schedule / Reminder extraction
+   */
+  async analyzeIncomingTextSilently(
+    text: string,
+    senderName: string = 'User'
+  ): Promise<SilentTextAnalysis> {
+    const heuristicScam = this.detectHeuristicScam(text);
+    const defaultResult: SilentTextAnalysis = {
+      scam: heuristicScam,
+      reminder: { hasScheduleOrTodo: false },
+    };
+
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.length < 6) {
+      return defaultResult;
+    }
+
+    if (!this.isAvailable()) {
+      return defaultResult;
+    }
+
+    try {
+      const nowUtc = new Date();
+      const ictNow = new Date(nowUtc.getTime() + 7 * 3600000);
+      const ictString = ictNow.toISOString().replace('T', ' ').slice(0, 19) + ' (UTC+7 Cambodia Time)';
+
+      const prompt = `
+You are a silent personal security & executive assistant AI protecting SOCHEAT's Telegram account.
+Current Cambodia local date & time: ${ictString}
+Sender name: "${senderName}"
+Message text: "${trimmed.replace(/"/g, '\\"')}"
+
+Analyze this single message carefully for TWO tasks:
+
+TASK 1 - SCAM / OTP THEFT / SOCIAL ENGINEERING DETECTION:
+Detect if the sender is trying to:
+- Ask for Telegram login codes, OTPs, 2FA passwords, or verification codes ("OTP_THEFT")
+- Impersonate a friend/relative urgently asking to borrow/transfer money ("IMPERSONATION")
+- Impersonate bank staff (ABA, ACLEDA, Wing) or Telegram Support ("FAKE_BANK_SUPPORT")
+- Pitch investment/crypto/airdrop/prize/job scams ("FINANCIAL_SCAM")
+Be careful NOT to false-positive on normal friendly chats, casual greetings, or normal work/school coordination.
+
+TASK 2 - SMART REMINDER / SCHEDULE EXTRACTION:
+Detect if the message proposes or mentions a concrete meeting, appointment, deadline, event, or important follow-up task with a date/time (e.g., "ស្អែកម៉ោង ២ រសៀល ជួបគ្នានៅ...", "tomorrow at 3pm", "ជួយផ្ញើឯកសារមុនម៉ោង 5 ល្ងាច", "ថ្ងៃសុក្រ ម៉ោង 9 ព្រឹក").
+If a date/time is mentioned, convert it from Cambodia Time (UTC+7) to an exact ISO-8601 UTC string in "dueIsoUtc" (e.g. "2026-12-03T07:00:00.000Z"). If no specific time is mentioned but it's a clear task/appointment, set "dueIsoUtc": null.
+
+Respond strictly with valid JSON only (no markdown fences):
+{
+  "scam": {
+    "isScamOrOtpTheft": false,
+    "scamCategory": "NONE",
+    "riskLevel": "LOW",
+    "reasonKhmer": ""
+  },
+  "reminder": {
+    "hasScheduleOrTodo": false,
+    "title": "",
+    "details": "",
+    "dueIsoUtc": null
+  }
+}
+All Khmer text fields ("reasonKhmer", "title", "details") MUST be written strictly in natural Cambodian Khmer (or English if the message is English).`;
+
+      const response = await this.generateWithFallback(prompt);
+      const raw = response?.text || '';
+      if (!raw) return defaultResult;
+
+      const cleanJson = raw.replace(/```json/g, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(cleanJson) as Partial<SilentTextAnalysis>;
+
+      const aiScam = parsed.scam;
+      const finalScam: ScamDetectionResult = heuristicScam.isScamOrOtpTheft
+        ? heuristicScam
+        : {
+            isScamOrOtpTheft: Boolean(aiScam?.isScamOrOtpTheft),
+            scamCategory: aiScam?.scamCategory || 'NONE',
+            riskLevel: aiScam?.riskLevel || 'LOW',
+            reasonKhmer: aiScam?.reasonKhmer || '',
+          };
+
+      const aiRem = parsed.reminder;
+      const finalReminder: ExtractedReminderResult = {
+        hasScheduleOrTodo: Boolean(aiRem?.hasScheduleOrTodo && aiRem?.title),
+        title: aiRem?.title?.trim() || undefined,
+        details: aiRem?.details?.trim() || undefined,
+        dueIsoUtc: aiRem?.dueIsoUtc || null,
+      };
+
+      return { scam: finalScam, reminder: finalReminder };
+    } catch (err) {
+      logger.warn({ err }, 'Gemini silent text analysis failed, falling back to heuristic check');
+      return defaultResult;
     }
   }
 }

@@ -1,8 +1,7 @@
 import { getEnv } from '../../config/env.js';
 import { aiService } from '../../services/ai.service.js';
 import { autoReplyService } from '../../services/autoReply.service.js';
-import { channelArchiveService } from '../../services/channelArchive.service.js';
-import { linkScannerService } from '../../services/linkScanner.service.js';
+import { silentAnalyzerService } from '../../services/silentAnalyzer.service.js';
 import type { BotContext } from '../../types/index.js';
 import { auditLogger, logger } from '../../utils/logger.js';
 
@@ -41,60 +40,33 @@ export async function handleBusinessTextMessage(ctx: BotContext): Promise<void> 
   if (text.startsWith('/')) return;
 
   const env = getEnv();
+  const isOwnerMessage = Boolean(msg.from && env.ADMIN_IDS.includes(BigInt(msg.from.id)));
+  const senderName = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || 'ភ្ញៀវ';
 
-  // 0. Phishing & Malicious Link Detection in Business Chat
-  const linkThreats = await linkScannerService.scanMessageText(text);
-  if (linkThreats.length > 0) {
-    const t = linkThreats[0]!;
-    const sender = msg.from?.first_name || 'ភ្ញៀវ';
-    const senderHandle = msg.from?.username ? `@${msg.from.username}` : `ID: ${msg.from?.id || 'unknown'}`;
-
-    logger.warn({ url: t.url, risk: t.riskLevel, from: msg.from?.id }, 'Phishing link detected in business chat');
-
-    // Alert Admin (SOCHEAT) directly in Telegram PM so they do not open it!
-    for (const adminId of env.ADMIN_IDS) {
-      try {
-        await ctx.api.sendMessage(
-          adminId.toString(),
-          `🚨 <b>ការព្រមាន PHISHING LINK ក្នុង BUSINESS CHAT!</b>\n\n` +
-          `👤 <b>ភ្ញៀវផ្ញើ៖</b> ${sender} (${senderHandle})\n` +
-          `🔗 <b>តំណភ្ជាប់គ្រោះថ្នាក់៖</b> <code>${t.url}</code>\n` +
-          `🔴 <b>កម្រិតហានិភ័យ៖</b> <b>${t.riskLevel}</b>\n` +
-          `🔍 <b>មូលហេតុ៖</b> ${t.detectionReason}\n\n` +
-          `❌ <i>សូមកុំចុចបើកតំណភ្ជាប់នេះក្នុង Telegram របស់អ្នកឱ្យសោះ!</i>`,
-          { parse_mode: 'HTML' }
-        );
-      } catch (adminErr) {
-        logger.warn({ adminErr }, 'Failed to alert admin about business phishing link');
-      }
-    }
-
-    // Archive to private channel
-    await channelArchiveService.archiveSecurityThreat(ctx.api, {
-      type: 'PHISHING_LINK',
-      title: 'Business Chat Phishing Link',
-      item: t.url,
-      riskLevel: t.riskLevel,
-      detectionReason: t.detectionReason || 'Phishing scam link sent via business chat',
-      senderId: String(msg.from?.id || 'unknown'),
+  // 0. Run silent security & smart assistant analysis (Links, Unshortener, Domain Age, AI Scam/OTP, Reminders)
+  if (!isOwnerMessage && !msg.from?.is_bot) {
+    const silentResult = await silentAnalyzerService.processIncomingText({
+      api: ctx.api,
       chatId: String(msg.chat.id),
+      messageId: msg.message_id,
+      senderId: String(msg.from?.id || 'unknown'),
+      senderName,
+      senderUsername: msg.from?.username,
+      text,
+      sourceLabel: 'Business Chat',
     });
 
-    // In Silent Mode, do NOT reply into the chat to the sender
-    return;
+    if (silentResult.hasLinkThreat || silentResult.hasScamThreat) {
+      return;
+    }
   }
 
   // Silent Mode check: Do not send any automated replies in chats unless explicitly enabled
   const isAutoReplyAllowed = await autoReplyService.isAutoReplyEnabled();
   if (!isAutoReplyAllowed) return;
 
-  // Do not reply to bots
-  if (msg.from?.is_bot) return;
-
-  // Do not reply to the business account owner's own messages sent to others
-  if (msg.from && env.ADMIN_IDS.includes(BigInt(msg.from.id))) {
-    return;
-  }
+  // Do not reply to bots or business owner
+  if (msg.from?.is_bot || isOwnerMessage) return;
 
   // 1. Try Gemini AI smart reply on behalf of SOCHEAT
   if (aiService.isAvailable() && env.AI_AUTO_REPLY_ENABLED) {

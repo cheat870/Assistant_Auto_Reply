@@ -132,6 +132,88 @@ export class MessageRepository {
       take: limit,
     });
   }
+
+  /**
+   * Saves voice note transcription text onto the corresponding MessageEvent.
+   */
+  async saveVoiceTranscript(chatId: string, telegramMessageId: number, transcriptText: string) {
+    const existing = await this.findMessage(chatId, telegramMessageId);
+    if (!existing) return null;
+
+    return prisma.messageEvent.update({
+      where: { id: existing.id },
+      data: {
+        voiceTranscript: transcriptText,
+        fullText: existing.fullText || transcriptText,
+        textPreview: existing.textPreview || transcriptText.substring(0, 200),
+      },
+    });
+  }
+
+  /**
+   * Flags a message as suspected scam or OTP theft.
+   */
+  async flagScamMessage(chatId: string, telegramMessageId: number, reason: string) {
+    const existing = await this.findMessage(chatId, telegramMessageId);
+    if (!existing) return null;
+
+    return prisma.messageEvent.update({
+      where: { id: existing.id },
+      data: {
+        scamFlagged: true,
+        scamReason: reason,
+      },
+    });
+  }
+
+  /**
+   * Queries messages for the Web Dashboard (Full Chat History, Edits, Voice Transcripts, Scam Flags).
+   */
+  async searchMessages(params: {
+    query?: string;
+    userId?: string;
+    filter?: 'all' | 'edited' | 'voice' | 'scam' | 'deleted';
+    limit?: number;
+  }) {
+    const where: any = {};
+
+    if (params.userId) {
+      where.userId = params.userId;
+    }
+
+    if (params.filter === 'edited') {
+      where.isEdited = true;
+    } else if (params.filter === 'voice') {
+      where.OR = [{ messageType: 'voice' }, { voiceTranscript: { not: null } }];
+    } else if (params.filter === 'scam') {
+      where.scamFlagged = true;
+    } else if (params.filter === 'deleted') {
+      where.isDeleted = true;
+    }
+
+    if (params.query && params.query.trim()) {
+      const q = params.query.trim();
+      const textConditions = [
+        { fullText: { contains: q, mode: 'insensitive' } },
+        { originalText: { contains: q, mode: 'insensitive' } },
+        { voiceTranscript: { contains: q, mode: 'insensitive' } },
+        { senderName: { contains: q, mode: 'insensitive' } },
+        { senderUsername: { contains: q, mode: 'insensitive' } },
+      ];
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, { OR: textConditions }];
+        delete where.OR;
+      } else {
+        where.OR = textConditions;
+      }
+    }
+
+    return prisma.messageEvent.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: params.limit ?? 100,
+    });
+  }
 }
 
 export const messageRepository = new MessageRepository();

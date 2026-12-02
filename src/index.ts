@@ -6,6 +6,7 @@ import { blockedExtensionRepository } from './database/repositories/blockedExten
 import { createHttpServer } from './server/health.js';
 import { dailyReportService } from './services/dailyReport.service.js';
 import { rateLimitService } from './services/rateLimit.service.js';
+import { systemMaintenanceService } from './services/systemMaintenance.service.js';
 import { auditLogger, logger } from './utils/logger.js';
 
 async function bootstrap() {
@@ -49,8 +50,9 @@ async function bootstrap() {
     logger.info(`🌐 Health server listening on port ${env.PORT} (/health, /ready)`);
   });
 
-  // 3.5. Start Daily 8:00 PM Summary Digest Scheduler
+  // 3.5. Start Daily 8:00 PM Summary Digest Scheduler & Smart Reminder / Maintenance Scheduler
   dailyReportService.startDailyScheduler(bot.api);
+  systemMaintenanceService.startMaintenanceScheduler(bot.api);
 
   // 4. Start Telegram Bot according to BOT_MODE
   let runner: { stop: () => Promise<void> } | null = null;

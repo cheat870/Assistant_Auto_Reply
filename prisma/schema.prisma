@@ -193,6 +193,9 @@ model MessageEvent {
   isEdited          Boolean   @default(false)
   editedAt          DateTime?
   originalText      String?   // Content before edit
+  voiceTranscript   String?   // Transcribed text & summary for voice notes
+  scamFlagged       Boolean   @default(false)
+  scamReason        String?   // AI or rule-based scam/OTP detection reason
   autoReplied       Boolean   @default(false)
   createdAt         DateTime  @default(now())
 
@@ -200,6 +203,27 @@ model MessageEvent {
   @@index([chatId])
   @@index([userId])
   @@index([isDeleted])
+  @@index([isEdited])
+  @@index([scamFlagged])
+  @@index([createdAt])
+}
+
+model Reminder {
+  id          String    @id @default(cuid())
+  chatId      String?
+  userId      String?
+  senderName  String?
+  title       String
+  details     String?
+  dueAt       DateTime?
+  isCompleted Boolean   @default(false)
+  notified    Boolean   @default(false)
+  sourceText  String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([isCompleted, notified, dueAt])
+  @@index([createdAt])
 }
 
 model BotSetting {

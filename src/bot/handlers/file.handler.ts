@@ -1,4 +1,5 @@
 import { getEnv } from '../../config/env.js';
+import { messageRepository } from '../../database/repositories/message.repository.js';
 import { aiService } from '../../services/ai.service.js';
 import { fileProtectionService } from '../../services/fileProtection.service.js';
 import type { BotContext } from '../../types/index.js';
@@ -49,6 +50,14 @@ export async function handleAudioOrVideoMessage(ctx: BotContext): Promise<void> 
           if (transcription) {
             const senderName = msg?.from?.first_name || 'ភ្ញៀវ';
             const senderHandle = msg?.from?.username ? `@${msg.from.username}` : `ID: ${msg?.from?.id}`;
+            const formattedDbText = `${transcription.transcript}\n(សង្ខេប: ${transcription.summaryKhmer})`;
+
+            // Persist transcript to database for Web Dashboard viewing & searching
+            if (ctx.chat && msg?.message_id) {
+              await messageRepository
+                .saveVoiceTranscript(String(ctx.chat.id), msg.message_id, formattedDbText)
+                .catch(() => {});
+            }
 
             // Deliver silently to Private Archive Channel so SOCHEAT can read it
             const channelId = await channelArchiveService.getChannelId();

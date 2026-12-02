@@ -9,9 +9,12 @@ import { adminService } from '../services/admin.service.js';
 import { keywordRepository } from '../database/repositories/keyword.repository.js';
 import { messageRepository } from '../database/repositories/message.repository.js';
 import { botSettingRepository } from '../database/repositories/botSetting.repository.js';
+import { reminderRepository } from '../database/repositories/reminder.repository.js';
 import { userRepository } from '../database/repositories/user.repository.js';
 import { autoReplyService } from '../services/autoReply.service.js';
 import { dailyReportService } from '../services/dailyReport.service.js';
+import { linkScannerService } from '../services/linkScanner.service.js';
+import { systemMaintenanceService } from '../services/systemMaintenance.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -343,6 +346,201 @@ export async function handleDashboardRoute(
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: true }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // GET /api/dashboard/messages (Full Chat History, Edited Log, Voice Transcripts, Scam Flags)
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/messages') {
+      try {
+        const query = url.searchParams.get('q') || undefined;
+        const userId = url.searchParams.get('userId') || undefined;
+        const filterParam = (url.searchParams.get('filter') || 'all') as
+          | 'all'
+          | 'edited'
+          | 'voice'
+          | 'scam'
+          | 'deleted';
+        const limit = Math.min(200, Math.max(10, Number(url.searchParams.get('limit')) || 100));
+
+        const messages = await messageRepository.searchMessages({
+          query,
+          userId,
+          filter: filterParam,
+          limit,
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(messages));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // GET /api/dashboard/export/messages.csv
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/export/messages.csv') {
+      try {
+        const messages = await messageRepository.searchMessages({ limit: 500 });
+        const headers = [
+          'Date',
+          'Sender Name',
+          'Username',
+          'User ID',
+          'Type',
+          'Message Text',
+          'Edited',
+          'Original Text',
+          'Voice Transcript',
+          'Deleted',
+          'Scam Flagged',
+          'Scam Reason',
+        ];
+        const rows = messages.map(m => [
+          m.createdAt.toISOString(),
+          m.senderName || 'Anonymous',
+          m.senderUsername ? `@${m.senderUsername}` : '',
+          m.userId,
+          m.messageType,
+          m.fullText || '',
+          m.isEdited ? 'Yes' : 'No',
+          m.originalText || '',
+          m.voiceTranscript || '',
+          m.isDeleted ? 'Yes' : 'No',
+          m.scamFlagged ? 'Yes' : 'No',
+          m.scamReason || '',
+        ]);
+        const csvContent = '\uFEFF' + [headers, ...rows].map(row => row.map(escapeCsvField).join(',')).join('\r\n');
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="chat_history_${Date.now()}.csv"`,
+        });
+        res.end(csvContent);
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // GET /api/dashboard/reminders
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/reminders') {
+      try {
+        const list = await reminderRepository.listReminders(true, 100);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(list));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/reminders
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/reminders') {
+      try {
+        const body = await parseJsonBody(req);
+        if (!body.title) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Reminder title is required' }));
+          return true;
+        }
+        const dueAt = body.dueAt ? new Date(body.dueAt) : null;
+        const created = await reminderRepository.createReminder({
+          title: String(body.title).trim(),
+          details: body.details ? String(body.details).trim() : null,
+          dueAt: dueAt && !Number.isNaN(dueAt.getTime()) ? dueAt : null,
+          senderName: 'Manual (Dashboard)',
+        });
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(created));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // PATCH /api/dashboard/reminders/:id
+    if (req.method === 'PATCH' && url.pathname.startsWith('/api/dashboard/reminders/')) {
+      const id = url.pathname.replace('/api/dashboard/reminders/', '');
+      try {
+        const body = await parseJsonBody(req);
+        const updated = await reminderRepository.toggleCompleted(id, Boolean(body.isCompleted));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(updated));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // DELETE /api/dashboard/reminders/:id
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/dashboard/reminders/')) {
+      const id = url.pathname.replace('/api/dashboard/reminders/', '');
+      try {
+        await reminderRepository.deleteReminder(id);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // GET /api/dashboard/system-health
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/system-health') {
+      try {
+        const health = await systemMaintenanceService.getSystemHealthStatus();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(health));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/cleanup
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/cleanup') {
+      try {
+        const body = await parseJsonBody(req);
+        if (body.autoCleanupDays !== undefined) {
+          await systemMaintenanceService.setAutoCleanupDays(Number(body.autoCleanupDays));
+        }
+        let result = null;
+        if (body.runNow !== false) {
+          const days = Number(body.retentionDays) || 60;
+          result = await systemMaintenanceService.cleanupOldRecords(days, body.keepImportant !== false);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, result }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/scan-url
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/scan-url') {
+      try {
+        const body = await parseJsonBody(req);
+        const targetUrl = String(body.url || '').trim();
+        if (!targetUrl) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'URL is required' }));
+          return true;
+        }
+        const normalizedUrl = /^https?:\/\//i.test(targetUrl) ? targetUrl : `https://${targetUrl}`;
+        const scan = await linkScannerService.scanUrl(normalizedUrl);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(scan));
       } catch (err: any) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));

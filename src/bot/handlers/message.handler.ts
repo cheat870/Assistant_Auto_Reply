@@ -1,8 +1,8 @@
 import { getEnv } from '../../config/env.js';
 import { aiService } from '../../services/ai.service.js';
 import { autoReplyService } from '../../services/autoReply.service.js';
-import { channelArchiveService } from '../../services/channelArchive.service.js';
 import { linkScannerService } from '../../services/linkScanner.service.js';
+import { silentAnalyzerService } from '../../services/silentAnalyzer.service.js';
 import type { BotContext } from '../../types/index.js';
 import { auditLogger, logger } from '../../utils/logger.js';
 
@@ -13,40 +13,62 @@ export async function handleTextMessage(ctx: BotContext): Promise<void> {
   // Ignore bot commands
   if (text.startsWith('/')) return;
 
-  // 0. Phishing & Malicious Link Detection
-  const linkThreats = await linkScannerService.scanMessageText(text);
-  if (linkThreats.length > 0) {
-    const t = linkThreats[0]!;
-    const warning = [
-      `🚨 <b>ការព្រមានសុវត្ថិភាពតំណភ្ជាប់ (PHISHING / MALICIOUS LINK ALERT)</b>`,
-      ``,
-      `⚠️ <b>រកឃើញតំណភ្ជាប់គ្រោះថ្នាក់៖</b> <code>${t.url}</code>`,
-      `🔴 <b>កម្រិតហានិភ័យ៖</b> <b>${t.riskLevel}</b>`,
-      `🔍 <b>មូលហេតុ៖</b> ${t.detectionReason}`,
-      ``,
-      `❌ <b>សូមកុំចុចបើក (Don't Click) ឬបញ្ចូលលេខសម្ងាត់/Login Token របស់អ្នកជាដាច់ខាត!</b>`,
-    ].join('\n');
+  const isPrivateAdminLab =
+    Boolean(ctx.isAdmin) && ctx.chat?.type === 'private' && !ctx.businessMessage;
+  const isForwarded = Boolean((ctx.message as any)?.forward_origin || (ctx.message as any)?.forward_from);
+  const extractedUrls = linkScannerService.extractUrls(text);
 
-    if (ctx.chat) {
-      await channelArchiveService.archiveSecurityThreat(ctx.api, {
-        type: 'PHISHING_LINK',
-        title: 'Phishing Link Detected',
-        item: t.url,
-        riskLevel: t.riskLevel,
-        detectionReason: t.detectionReason || 'Phishing scam',
-        senderId: String(ctx.from?.id || 'unknown'),
-        chatId: String(ctx.chat.id),
-      });
+  // Forward-to-Scan Lab: When Admin forwards a message or pastes a URL directly to the Bot in private chat
+  if (isPrivateAdminLab && (isForwarded || extractedUrls.length > 0)) {
+    const reports: string[] = [];
+
+    for (const u of extractedUrls.slice(0, 3)) {
+      const scan = await linkScannerService.scanUrl(u);
+      reports.push(linkScannerService.formatScanReport(scan));
     }
 
-    // Only reply with warning if it is a direct interaction with the bot itself in private
-    if (ctx.chat?.type === 'private' && !ctx.businessMessage) {
-      await ctx.reply(warning, {
+    const aiAnalysis = await aiService.analyzeIncomingTextSilently(text, 'Forwarded/Admin Input');
+    if (aiAnalysis.scam.isScamOrOtpTheft) {
+      const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      reports.push(
+        `🕵️ <b>[ការវិភាគ AI Scam / OTP Detection]</b>\n` +
+        `• <b>ប្រភេទ៖</b> <code>${aiAnalysis.scam.scamCategory}</code> (${aiAnalysis.scam.riskLevel})\n` +
+        `• <b>លទ្ធផល៖</b> ${escape(aiAnalysis.scam.reasonKhmer)}`
+      );
+    } else if (reports.length === 0 && isForwarded) {
+      reports.push(
+        `✅ <b>[លទ្ធផល Forward-to-Scan]</b>\n\n` +
+        `សារដែលបាន Forward មកនេះមិនមាន Link គ្រោះថ្នាក់ ឬសញ្ញាបោកប្រាស់ (OTP/Scam) ច្បាស់លាស់ឡើយ។`
+      );
+    }
+
+    if (reports.length > 0) {
+      await ctx.reply(reports.join('\n\n━━━━━━━━━━━━━━\n\n'), {
         reply_to_message_id: ctx.message?.message_id,
         parse_mode: 'HTML',
+        link_preview_options: { is_disabled: true },
       });
+      return;
     }
-    return;
+  }
+
+  // Silent Security & Reminder Analysis for regular/non-admin messages
+  if (!ctx.isAdmin && ctx.chat && ctx.message) {
+    const senderName = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') || 'ភ្ញៀវ';
+    const silentResult = await silentAnalyzerService.processIncomingText({
+      api: ctx.api,
+      chatId: String(ctx.chat.id),
+      messageId: ctx.message.message_id,
+      senderId: String(ctx.from?.id || 'unknown'),
+      senderName,
+      senderUsername: ctx.from?.username,
+      text,
+      sourceLabel: ctx.chat.type === 'private' ? 'Bot PM' : 'Group Chat',
+    });
+
+    if (silentResult.hasLinkThreat || silentResult.hasScamThreat) {
+      return;
+    }
   }
 
   // Silent Mode check: Do not send any automated replies in chats unless explicitly enabled

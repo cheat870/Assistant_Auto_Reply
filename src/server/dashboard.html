@@ -226,6 +226,38 @@
       box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
     }
     .hidden { display: none !important; }
+    .nav-tabs { flex-wrap: wrap; }
+    .filter-pill {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      padding: 0.4rem 0.85rem;
+      border-radius: 9999px;
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.2s;
+    }
+    .filter-pill.active, .filter-pill:hover {
+      background: rgba(59, 130, 246, 0.25);
+      border-color: rgba(59, 130, 246, 0.5);
+      color: #fff;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 10px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 9999px;
+      overflow: hidden;
+      margin: 0.5rem 0;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #10b981, #3b82f6);
+      border-radius: 9999px;
+      transition: width 0.3s ease;
+    }
   </style>
 </head>
 <body>
@@ -250,9 +282,11 @@
     </div>
     <div class="nav-tabs">
       <button class="nav-tab active" data-tab="overview" onclick="switchTab('overview')">📊 ស្ថិតិទូទៅ</button>
+      <button class="nav-tab" data-tab="messages" onclick="switchTab('messages')">💬 ប្រវត្តិឆាត & កែសារ</button>
+      <button class="nav-tab" data-tab="reminders" onclick="switchTab('reminders')">📅 កាលវិភាគ</button>
       <button class="nav-tab" data-tab="users" onclick="switchTab('users')">👥 អ្នកប្រើប្រាស់</button>
       <button class="nav-tab" data-tab="deleted" onclick="switchTab('deleted')">🗑️ សារដែលគេលុប</button>
-      <button class="nav-tab" data-tab="threats" onclick="switchTab('threats')">🚨 របាយការណ៍សន្តិសុខ</button>
+      <button class="nav-tab" data-tab="threats" onclick="switchTab('threats')">🚨 សន្តិសុខ</button>
       <button class="nav-tab" data-tab="keywords" onclick="switchTab('keywords')">⚙️ ការឆ្លើយតប</button>
     </div>
   </nav>
@@ -344,6 +378,153 @@
           </div>
         </div>
         <div id="dailyActiveNames" style="margin-top: 1rem; font-size: 0.85rem; color: var(--text-muted);"></div>
+      </div>
+
+      <!-- Quick URL Security Scanner Card -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🔗 ស្កេនតំណភ្ជាប់សង្ស័យ (URL Unshortener & Domain Age Check)</h3>
+            <p style="color: var(--text-muted); font-size: 0.825rem; margin-top: 0.25rem;">
+              បិទភ្ជាប់ Link (ដូចជា bit.ly, tinyurl ឬ Link ប្លែកៗ) ដើម្បីឆែកគោលដៅពិត អាយុកាល Domain និង VirusTotal មុនពេលចុចបើក
+            </p>
+          </div>
+        </div>
+        <div class="form-group">
+          <input type="text" id="quickScanUrlInput" placeholder="https://bit.ly/xxxx ឬ example.com..." style="flex: 1;">
+          <button class="btn" onclick="scanDashboardUrl()" id="btnQuickScanUrl">🔍 ស្កេន Link ឥឡូវនេះ</button>
+        </div>
+        <div id="quickScanResult" class="hidden" style="background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; font-size: 0.875rem; line-height: 1.6;"></div>
+      </div>
+
+      <!-- System Health & Neon DB Auto-Cleanup Card -->
+      <div class="card">
+        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
+          <div>
+            <h3 class="card-title">🛠️ សុខភាពប្រព័ន្ធ & ការសម្អាតទិន្នន័យ (System Health & Neon DB Cleanup)</h3>
+            <p style="color: var(--text-muted); font-size: 0.825rem; margin-top: 0.25rem;">
+              តាមដានទំហំផ្ទុក Neon PostgreSQL (Free 500MB) និងលុបសារចាស់ៗដោយស្វ័យប្រវត្តិ
+            </p>
+          </div>
+          <button class="btn" style="background: rgba(255,255,255,0.08); font-size: 0.82rem;" onclick="loadSystemHealth()">🔄 ពិនិត្យសុខភាព</button>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.25rem;">
+          <div style="background: rgba(255,255,255,0.03); padding: 1rem; border-radius: 10px; border: 1px solid var(--border);">
+            <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+              <span>🗄️ ទំហំ Neon Database</span>
+              <b id="sysDbUsageText">... / 500 MB</b>
+            </div>
+            <div class="progress-bar-bg">
+              <div id="sysDbProgressBar" class="progress-bar-fill" style="width: 0%;"></div>
+            </div>
+            <div id="sysRowCounts" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;">កំពុងគណនា...</div>
+          </div>
+
+          <div style="background: rgba(255,255,255,0.03); padding: 1rem; border-radius: 10px; border: 1px solid var(--border);">
+            <div style="font-size: 0.85rem; margin-bottom: 0.6rem; font-weight: 600;">🔌 ស្ថានភាពសេវាកម្មតភ្ជាប់ (Integrations)</div>
+            <div id="sysIntegrationPills" style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+              <span class="tag tag-blue">កំពុងពិនិត្យ...</span>
+            </div>
+            <div id="sysRuntimeInfo" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.65rem;"></div>
+          </div>
+        </div>
+        <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border);">
+          <span style="font-size: 0.85rem; color: var(--text-muted);">🧹 សម្អាតសារធម្មតាចាស់ៗលើសពី៖</span>
+          <select id="cleanupRetentionSelect">
+            <option value="30">30 ថ្ងៃ</option>
+            <option value="60" selected>60 ថ្ងៃ (ណែនាំ)</option>
+            <option value="90">90 ថ្ងៃ</option>
+          </select>
+          <select id="autoCleanupScheduleSelect" title="កំណត់ការសម្អាតស្វ័យប្រវត្តិ">
+            <option value="0">Auto-Cleanup: បិទ</option>
+            <option value="60">Auto-Cleanup: រៀងរាល់ 60 ថ្ងៃ</option>
+            <option value="90">Auto-Cleanup: រៀងរាល់ 90 ថ្ងៃ</option>
+          </select>
+          <button class="btn" onclick="saveAutoCleanupSchedule()" style="background: rgba(59, 130, 246, 0.25); border: 1px solid rgba(59, 130, 246, 0.4); font-size: 0.85rem;">💾 រក្សាទុក Auto</button>
+          <button class="btn btn-danger" onclick="runCleanupNow()" id="btnRunCleanup" style="font-size: 0.85rem;">🗑️ សម្អាតឥឡូវនេះ</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab: Full Chat History, Edited Log & Voice Transcripts -->
+    <div id="tab-messages" class="hidden">
+      <div class="card">
+        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
+          <div>
+            <h3 class="card-title">💬 ប្រវត្តិឆាត, សារបានកែ (Edit) & Voice Note Transcripts</h3>
+            <p id="msgFilterContext" style="color: var(--text-muted); font-size: 0.825rem; margin-top: 0.25rem;">
+              ស្វែងរកសារទាំងអស់ ប្រៀបធៀបសារមុន/ក្រោយ Edit និងអានសារសំឡេងជាអក្សរ
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.65rem; align-items: center; flex-wrap: wrap;">
+            <input type="text" id="msgSearchInput" placeholder="🔍 ស្វែងរកពាក្យក្នុងសារ ឬឈ្មោះ..." onkeydown="if(event.key==='Enter') loadMessages()" style="min-width: 240px; font-size: 0.85rem;">
+            <button class="btn" onclick="loadMessages()" style="font-size: 0.85rem;">🔍 ស្វែងរក</button>
+            <button class="btn" onclick="exportCsv('/api/dashboard/export/messages.csv', 'chat_history.csv')" style="background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.4); color: #34d399; font-size: 0.85rem;">
+              📥 Export CSV
+            </button>
+          </div>
+        </div>
+        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem;">
+          <button class="filter-pill active" data-msg-filter="all" onclick="setMessageFilter('all')">💬 ទាំងអស់</button>
+          <button class="filter-pill" data-msg-filter="edited" onclick="setMessageFilter('edited')">✏️ សារបានកែ (Edited)</button>
+          <button class="filter-pill" data-msg-filter="voice" onclick="setMessageFilter('voice')">🎙️ សំឡេងជាអក្សរ (Voice)</button>
+          <button class="filter-pill" data-msg-filter="scam" onclick="setMessageFilter('scam')">🕵️ សង្ស័យបោកប្រាស់ (Scam/OTP)</button>
+          <button class="filter-pill" data-msg-filter="deleted" onclick="setMessageFilter('deleted')">🗑️ សារលុប</button>
+          <button id="btnClearUserFilter" class="filter-pill hidden" style="background: rgba(239,68,68,0.2); color: #fca5a5;" onclick="clearUserMessageFilter()">✖ បង្ហាញគ្រប់ User វិញ</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>ពេលវេលា</th>
+              <th>អ្នកផ្ញើ</th>
+              <th>ប្រភេទ / ស្ថានភាព</th>
+              <th>ខ្លឹមសារសារ (រួមទាំងសារដើម Edit ឬ Voice)</th>
+            </tr>
+          </thead>
+          <tbody id="messagesBody">
+            <tr><td colspan="4" style="text-align: center; color: var(--text-muted);">កំពុងទាញយក...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Tab: Smart Reminders -->
+    <div id="tab-reminders" class="hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">➕ បន្ថែមកាលវិភាគ / ការងារថ្មី (Add Reminder)</h3>
+        </div>
+        <div class="form-group">
+          <input type="text" id="remTitleInput" placeholder="ចំណងជើងការណាត់ជួប ឬការងារ..." style="flex: 2;">
+          <input type="datetime-local" id="remDueInput" style="flex: 1;">
+          <input type="text" id="remDetailsInput" placeholder="ព័ត៌មានបន្ថែម (ទីតាំង/លេខទូរស័ព្ទ)..." style="flex: 2;">
+          <button class="btn" onclick="addManualReminder()">➕ រក្សាទុក</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">📅 កាលវិភាគណាត់ជួប & ការងារ (AI Smart Reminders)</h3>
+            <p style="color: var(--text-muted); font-size: 0.825rem; margin-top: 0.25rem;">
+              ប្រព័ន្ធចាប់កាលវិភាគណាត់ជួបពីក្នុងឆាតដោយស្វ័យប្រវត្តិ និងរំលឹកលោកអ្នកតាម Telegram ពេលដល់ម៉ោង
+            </p>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>ស្ថានភាព</th>
+              <th>ចំណងជើង & ព័ត៌មានលម្អិត</th>
+              <th>មកពី</th>
+              <th>ពេលវេលាកំណត់ (ICT)</th>
+              <th>សកម្មភាព</th>
+            </tr>
+          </thead>
+          <tbody id="remindersBody">
+            <tr><td colspan="5" style="text-align: center; color: var(--text-muted);">កំពុងទាញយក...</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -500,7 +681,7 @@
 
     function switchTab(tab) {
       document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-      ['overview', 'users', 'deleted', 'threats', 'keywords'].forEach(t => {
+      ['overview', 'messages', 'reminders', 'users', 'deleted', 'threats', 'keywords'].forEach(t => {
         const el = document.getElementById('tab-' + t);
         if (el) el.classList.add('hidden');
       });
@@ -509,6 +690,9 @@
       const target = document.getElementById('tab-' + tab);
       if (target) target.classList.remove('hidden');
       if (tab === 'users') loadUsers();
+      if (tab === 'messages') loadMessages();
+      if (tab === 'reminders') loadReminders();
+      if (tab === 'overview') loadSystemHealth();
     }
 
     let allUsers = [];
@@ -557,6 +741,7 @@
             <td>
               <span class="tag tag-blue">${u.messageCount || 0} សារ</span>
               ${filesBadge}
+              <button class="filter-pill" style="margin-left: 6px; padding: 0.2rem 0.55rem; font-size: 0.75rem;" onclick="viewUserMessages('${escapeHtml(u.telegramId)}', '${escapeHtml(u.fullName).replace(/'/g, '')}')">💬 អានឆាត</button>
             </td>
             <td style="color: var(--text-muted); font-size: 0.825rem;">${lastSeen}</td>
           </tr>
@@ -634,6 +819,9 @@
       loadUsers();
       loadDailyStats();
       loadSettings();
+      loadSystemHealth();
+      loadMessages();
+      loadReminders();
       
       // Stats
       try {
@@ -800,6 +988,291 @@
         headers: { 'x-dashboard-key': authToken },
       });
       loadAllData();
+    }
+
+    let currentMsgFilter = 'all';
+    let currentMsgUserId = '';
+
+    function setMessageFilter(filter) {
+      currentMsgFilter = filter;
+      document.querySelectorAll('[data-msg-filter]').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-msg-filter') === filter);
+      });
+      loadMessages();
+    }
+
+    function viewUserMessages(userId, userName) {
+      currentMsgUserId = userId;
+      const ctxEl = document.getElementById('msgFilterContext');
+      const clearBtn = document.getElementById('btnClearUserFilter');
+      if (ctxEl) ctxEl.innerHTML = `កំពុងបង្ហាញប្រវត្តិសាររបស់៖ <b style="color:#60a5fa;">${escapeHtml(userName)}</b> (ID: <code>${escapeHtml(userId)}</code>)`;
+      if (clearBtn) clearBtn.classList.remove('hidden');
+      switchTab('messages');
+    }
+
+    function clearUserMessageFilter() {
+      currentMsgUserId = '';
+      const ctxEl = document.getElementById('msgFilterContext');
+      const clearBtn = document.getElementById('btnClearUserFilter');
+      if (ctxEl) ctxEl.innerText = 'ស្វែងរកសារទាំងអស់ ប្រៀបធៀបសារមុន/ក្រោយ Edit និងអានសារសំឡេងជាអក្សរ';
+      if (clearBtn) clearBtn.classList.add('hidden');
+      loadMessages();
+    }
+
+    async function loadMessages() {
+      const tbody = document.getElementById('messagesBody');
+      if (!tbody) return;
+      const q = (document.getElementById('msgSearchInput')?.value || '').trim();
+      const params = new URLSearchParams({ filter: currentMsgFilter, limit: '100' });
+      if (q) params.set('q', q);
+      if (currentMsgUserId) params.set('userId', currentMsgUserId);
+
+      try {
+        const list = await fetch('/api/dashboard/messages?' + params.toString(), {
+          headers: { 'x-dashboard-key': authToken }
+        }).then(r => r.json());
+
+        if (!Array.isArray(list) || list.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">មិនមានសារត្រូវបានរកឃើញឡើយ។</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = list.map(m => {
+          const sender = escapeHtml(m.senderName || 'Anonymous');
+          const handle = m.senderUsername ? `<div style="font-size:0.75rem;color:#60a5fa;">@${escapeHtml(m.senderUsername)}</div>` : '';
+          const badges = [`<span class="tag tag-blue">${escapeHtml((m.messageType || 'text').toUpperCase())}</span>`];
+          if (m.isEdited) badges.push(`<span class="tag tag-warning" style="margin-left:4px;">✏️ EDITED</span>`);
+          if (m.isDeleted) badges.push(`<span class="tag tag-danger" style="margin-left:4px;">🗑️ DELETED</span>`);
+          if (m.scamFlagged) badges.push(`<span class="tag tag-danger" style="margin-left:4px;">🕵️ SCAM/OTP</span>`);
+          if (m.voiceTranscript) badges.push(`<span class="tag tag-success" style="margin-left:4px;">🎙️ VOICE</span>`);
+
+          let contentHtml = `<div style="word-break: break-word;">${escapeHtml(m.fullText || '[Media File]')}</div>`;
+          if (m.isEdited && m.originalText && m.originalText !== m.fullText) {
+            contentHtml += `<div style="margin-top:6px; padding:6px 8px; border-left:3px solid #f59e0b; background:rgba(245,158,11,0.08); font-size:0.8rem; color:#fcd34d;"><b>សារដើមមុនពេល Edit៖</b> ${escapeHtml(m.originalText)}</div>`;
+          }
+          if (m.voiceTranscript) {
+            contentHtml += `<div style="margin-top:6px; padding:6px 8px; border-left:3px solid #10b981; background:rgba(16,185,129,0.08); font-size:0.82rem; color:#6ee7b7;"><b>🎙️ សំឡេងបម្លែងជាអក្សរ៖</b> ${escapeHtml(m.voiceTranscript)}</div>`;
+          }
+          if (m.scamFlagged && m.scamReason) {
+            contentHtml += `<div style="margin-top:6px; padding:6px 8px; border-left:3px solid #ef4444; background:rgba(239,68,68,0.1); font-size:0.8rem; color:#fca5a5;"><b>🚨 ការវិភាគ AI Scam៖</b> ${escapeHtml(m.scamReason)}</div>`;
+          }
+
+          return `
+            <tr>
+              <td style="color: var(--text-muted); font-size: 0.78rem; white-space: nowrap;">${new Date(m.createdAt).toLocaleString()}</td>
+              <td><b>${sender}</b>${handle}</td>
+              <td>${badges.join('')}</td>
+              <td style="max-width: 520px;">${contentHtml}</td>
+            </tr>
+          `;
+        }).join('');
+      } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--danger);">បរាជ័យក្នុងការទាញយកប្រវត្តិឆាត</td></tr>';
+      }
+    }
+
+    async function loadReminders() {
+      const tbody = document.getElementById('remindersBody');
+      if (!tbody) return;
+      try {
+        const list = await fetch('/api/dashboard/reminders', {
+          headers: { 'x-dashboard-key': authToken }
+        }).then(r => r.json());
+
+        if (!Array.isArray(list) || list.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted);">មិនទាន់មានកាលវិភាគណាត់ជួបនៅឡើយទេ។</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = list.map(r => {
+          const statusTag = r.isCompleted
+            ? '<span class="tag tag-success">✅ រួចរាល់</span>'
+            : '<span class="tag tag-warning">⏳ រង់ចាំ</span>';
+          const dueStr = r.dueAt ? new Date(r.dueAt).toLocaleString() : '<i>គ្មានម៉ោងកំណត់</i>';
+          const titleStyle = r.isCompleted ? 'text-decoration: line-through; color: var(--text-muted);' : 'font-weight: 600; color: #fff;';
+
+          return `
+            <tr>
+              <td>${statusTag}</td>
+              <td>
+                <div style="${titleStyle}">${escapeHtml(r.title)}</div>
+                ${r.details ? `<div style="font-size:0.8rem;color:var(--text-muted);">${escapeHtml(r.details)}</div>` : ''}
+              </td>
+              <td>${escapeHtml(r.senderName || 'Bot AI')}</td>
+              <td style="font-size:0.82rem; color: #93c5fd;">${dueStr}</td>
+              <td style="white-space: nowrap;">
+                <button class="btn" style="padding:0.25rem 0.6rem; font-size:0.75rem; background:rgba(16,185,129,0.2); color:#34d399;" onclick="toggleReminder('${r.id}', ${!r.isCompleted})">
+                  ${r.isCompleted ? '↩ បើកវិញ' : '✔ រួចរាល់'}
+                </button>
+                <button class="btn btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem; margin-left:4px;" onclick="deleteReminder('${r.id}')">🗑️</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      } catch (e) {}
+    }
+
+    async function addManualReminder() {
+      const title = document.getElementById('remTitleInput')?.value.trim();
+      const dueRaw = document.getElementById('remDueInput')?.value;
+      const details = document.getElementById('remDetailsInput')?.value.trim();
+      if (!title) return;
+
+      const dueAt = dueRaw ? new Date(dueRaw).toISOString() : null;
+      await fetch('/api/dashboard/reminders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        body: JSON.stringify({ title, dueAt, details }),
+      });
+
+      document.getElementById('remTitleInput').value = '';
+      document.getElementById('remDueInput').value = '';
+      document.getElementById('remDetailsInput').value = '';
+      loadReminders();
+      loadSystemHealth();
+    }
+
+    async function toggleReminder(id, isCompleted) {
+      await fetch('/api/dashboard/reminders/' + id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        body: JSON.stringify({ isCompleted }),
+      });
+      loadReminders();
+    }
+
+    async function deleteReminder(id) {
+      if (!confirm('លុបកាលវិភាគនេះមែនទេ?')) return;
+      await fetch('/api/dashboard/reminders/' + id, {
+        method: 'DELETE',
+        headers: { 'x-dashboard-key': authToken },
+      });
+      loadReminders();
+    }
+
+    async function loadSystemHealth() {
+      try {
+        const res = await fetch('/api/dashboard/system-health', {
+          headers: { 'x-dashboard-key': authToken }
+        });
+        if (!res.ok) return;
+        const h = await res.json();
+
+        const usageEl = document.getElementById('sysDbUsageText');
+        const barEl = document.getElementById('sysDbProgressBar');
+        const countsEl = document.getElementById('sysRowCounts');
+        const pillsEl = document.getElementById('sysIntegrationPills');
+        const runtimeEl = document.getElementById('sysRuntimeInfo');
+        const autoSelect = document.getElementById('autoCleanupScheduleSelect');
+
+        if (usageEl) usageEl.innerText = `${h.dbSizeMb} MB / ${h.dbQuotaMb} MB (${h.dbUsagePercent}%)`;
+        if (barEl) {
+          barEl.style.width = `${Math.max(2, h.dbUsagePercent)}%`;
+          if (h.dbUsagePercent > 80) barEl.style.background = '#ef4444';
+        }
+        if (countsEl && h.counts) {
+          countsEl.innerText = `សារសរុប: ${h.counts.messages} | Edit: ${h.counts.editedMessages} | Voice: ${h.counts.voiceTranscripts} | Scam: ${h.counts.scamMessages} | កាលវិភាគរង់ចាំ: ${h.counts.remindersPending}`;
+        }
+        if (pillsEl && h.integrations) {
+          const i = h.integrations;
+          pillsEl.innerHTML = [
+            `<span class="tag ${h.databaseConnected ? 'tag-success' : 'tag-danger'}">Neon DB: ${h.databaseConnected ? 'OK' : 'OFF'}</span>`,
+            `<span class="tag tag-blue">Mode: ${escapeHtml(i.botMode.toUpperCase())}</span>`,
+            `<span class="tag ${i.geminiConfigured ? 'tag-success' : 'tag-warning'}">Gemini AI: ${i.geminiConfigured ? 'ON' : 'OFF'}</span>`,
+            `<span class="tag ${i.virusTotalConfigured ? 'tag-success' : 'tag-warning'}">VirusTotal: ${i.virusTotalConfigured ? 'ON' : 'OFF'}</span>`,
+            `<span class="tag ${i.archiveChannelConfigured ? 'tag-success' : 'tag-warning'}">Archive Channel: ${i.archiveChannelConfigured ? 'ON' : 'OFF'}</span>`,
+            `<span class="tag ${i.redisConnected ? 'tag-success' : 'tag-warning'}">Redis: ${i.redisConnected ? 'OK' : 'Fallback'}</span>`,
+          ].join('');
+        }
+        if (runtimeEl && h.runtime) {
+          const hrs = Math.floor(h.runtime.uptimeSeconds / 3600);
+          const mins = Math.floor((h.runtime.uptimeSeconds % 3600) / 60);
+          runtimeEl.innerText = `Node ${h.runtime.nodeVersion} • RAM: ${h.runtime.memoryRssMb} MB • Uptime: ${hrs}h ${mins}m`;
+        }
+        if (autoSelect && h.autoCleanupDays !== undefined) {
+          autoSelect.value = String(h.autoCleanupDays);
+        }
+      } catch (e) {}
+    }
+
+    async function saveAutoCleanupSchedule() {
+      const days = Number(document.getElementById('autoCleanupScheduleSelect')?.value || 0);
+      const res = await fetch('/api/dashboard/cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+        body: JSON.stringify({ autoCleanupDays: days, runNow: false }),
+      });
+      if (res.ok) {
+        alert(days > 0 ? `✅ បានកំណត់ Auto-Cleanup រៀងរាល់ ${days} ថ្ងៃម្តង!` : '✅ បានបិទ Auto-Cleanup ស្វ័យប្រវត្តិ។');
+      }
+    }
+
+    async function runCleanupNow() {
+      const days = Number(document.getElementById('cleanupRetentionSelect')?.value || 60);
+      if (!confirm(`តើអ្នកចង់លុបសារធម្មតាដែលចាស់ជាង ${days} ថ្ងៃចោលពី Neon Database ឥឡូវនេះមែនទេ? (សារលុប និងសារ Scam ត្រូវបានរក្សាទុកដដែល)`)) return;
+
+      const btn = document.getElementById('btnRunCleanup');
+      if (btn) { btn.disabled = true; btn.innerText = '⏳ កំពុងសម្អាត...'; }
+      try {
+        const res = await fetch('/api/dashboard/cleanup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+          body: JSON.stringify({ retentionDays: days, runNow: true, keepImportant: true }),
+        });
+        const data = await res.json();
+        if (res.ok && data.result) {
+          alert(`✅ សម្អាតជោគជ័យ! បានលុបសារចាស់ៗ ${data.result.deletedMessagesCount} និង Logs ${data.result.deletedAuditLogsCount}។`);
+          loadSystemHealth();
+          loadAllData();
+        }
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '🗑️ សម្អាតឥឡូវនេះ'; }
+      }
+    }
+
+    async function scanDashboardUrl() {
+      const input = document.getElementById('quickScanUrlInput');
+      const box = document.getElementById('quickScanResult');
+      const btn = document.getElementById('btnQuickScanUrl');
+      const urlVal = (input?.value || '').trim();
+      if (!urlVal || !box) return;
+
+      if (btn) { btn.disabled = true; btn.innerText = '🔎 កំពុងស្កេន...'; }
+      box.classList.remove('hidden');
+      box.innerHTML = '⏳ កំពុងបំបែក Short-Link ឆែកអាយុកាល Domain និង VirusTotal...';
+
+      try {
+        const res = await fetch('/api/dashboard/scan-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-dashboard-key': authToken },
+          body: JSON.stringify({ url: urlVal }),
+        });
+        const s = await res.json();
+        if (!res.ok) {
+          box.innerHTML = `<span style="color:#f87171;">❌ Error: ${escapeHtml(s.error || 'Scan failed')}</span>`;
+          return;
+        }
+        const badge = s.isMaliciousOrPhishing
+          ? `<span class="tag tag-danger">🚨 គ្រោះថ្នាក់ (${escapeHtml(s.riskLevel)})</span>`
+          : `<span class="tag tag-success">✅ សុវត្ថិភាព / ហានិភ័យទាប</span>`;
+
+        box.innerHTML = [
+          `<div style="margin-bottom:6px;">${badge}</div>`,
+          `<div><b>🔗 Link ដើម៖</b> <code>${escapeHtml(s.url)}</code></div>`,
+          s.wasShortened && s.resolvedUrl !== s.url
+            ? `<div><b>↪️ គោលដៅពិត (${s.redirectHops} hop)៖</b> <code style="color:#93c5fd;">${escapeHtml(s.resolvedUrl)}</code></div>`
+            : '',
+          s.domainAgeDays !== undefined
+            ? `<div><b>📅 អាយុកាល Domain៖</b> ${s.domainAgeDays} ថ្ងៃ (បង្កើត: ${escapeHtml(s.domainCreatedAt || 'N/A')}) ${s.domainAgeDays < 30 ? '⚠️ <span style="color:#fbbf24;">វេបសាយទើបបង្កើតថ្មី!</span>' : ''}</div>`
+            : `<div><b>📅 អាយុកាល Domain៖</b> <i>គ្មានទិន្នន័យ RDAP</i></div>`,
+          s.vtTotalEngines ? `<div><b>🛡️ VirusTotal៖</b> ${s.vtMaliciousCount || 0}/${s.vtTotalEngines} ម៉ាស៊ីនរាយការណ៍គ្រោះថ្នាក់</div>` : '',
+          s.detectionReason ? `<div style="color:#fca5a5; margin-top:4px;"><b>🔍 មូលហេតុ៖</b> ${escapeHtml(s.detectionReason)}</div>` : '',
+        ].filter(Boolean).join('');
+      } catch (e) {
+        box.innerHTML = '<span style="color:#f87171;">❌ បរាជ័យក្នុងការស្កេនតំណភ្ជាប់</span>';
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '🔍 ស្កេន Link ឥឡូវនេះ'; }
+      }
     }
 
     function escapeHtml(text) {

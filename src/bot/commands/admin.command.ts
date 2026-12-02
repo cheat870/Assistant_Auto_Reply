@@ -1,12 +1,15 @@
 import { InlineKeyboard } from 'grammy';
 import { getEnv } from '../../config/env.js';
 import { botSettingRepository } from '../../database/repositories/botSetting.repository.js';
+import { reminderRepository } from '../../database/repositories/reminder.repository.js';
 import { userRepository } from '../../database/repositories/user.repository.js';
 import { getChatLanguage, t } from '../../i18n/index.js';
 import { adminService } from '../../services/admin.service.js';
+import { aiService } from '../../services/ai.service.js';
 import { autoReplyService } from '../../services/autoReply.service.js';
 import { channelArchiveService } from '../../services/channelArchive.service.js';
 import { dailyReportService } from '../../services/dailyReport.service.js';
+import { linkScannerService } from '../../services/linkScanner.service.js';
 import type { BotContext } from '../../types/index.js';
 import { getAdminPanelKeyboard } from '../keyboards/admin.keyboard.js';
 
@@ -380,5 +383,88 @@ export async function handleSilentCommand(ctx: BotContext): Promise<void> {
     );
     return;
   }
+}
+
+/**
+ * Command /scan <url or text>
+ * Scans a suspicious link (unshortens, checks RDAP domain age, VirusTotal) or text for scams.
+ */
+export async function handleScanCommand(ctx: BotContext): Promise<void> {
+  const rawText = ctx.message?.text?.trim() || '';
+  const arg = rawText.replace(/^\/scan(@\S+)?\s*/i, '').trim();
+
+  if (!arg) {
+    await ctx.reply(
+      `🔍 <b>របៀបប្រើប្រាស់ Forward-to-Scan / Link Checker៖</b>\n\n` +
+      `• វាយ៖ <code>/scan https://bit.ly/xxxx</code>\n` +
+      `• ឬគ្រាន់តែ <b>Forward / Paste</b> សារ ឬ Link មកកាន់ Bot នេះផ្ទាល់ ដើម្បីឱ្យ Bot ជួយបកស្បែក Link បង្រួម (Unshorten), ឆែកអាយុកាល Domain និងពិនិត្យមេរោគមុនពេលចុច!`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  await ctx.reply('🔎 <i>កំពុងស្កេនតំណភ្ជាប់, អាយុកាល Domain និងមេរោគ...</i>', { parse_mode: 'HTML' });
+
+  const urls = linkScannerService.extractUrls(arg);
+  if (urls.length > 0) {
+    const reports: string[] = [];
+    for (const u of urls.slice(0, 3)) {
+      const scan = await linkScannerService.scanUrl(u);
+      reports.push(linkScannerService.formatScanReport(scan));
+    }
+    await ctx.reply(reports.join('\n\n━━━━━━━━━━━━━━\n\n'), {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+    });
+    return;
+  }
+
+  const analysis = await aiService.analyzeIncomingTextSilently(arg, 'Manual Scan');
+  const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (analysis.scam.isScamOrOtpTheft) {
+    await ctx.reply(
+      `🕵️ <b>ការវិភាគសារសង្ស័យ (${analysis.scam.scamCategory}):</b>\n\n` +
+      `🔴 <b>កម្រិតគ្រោះថ្នាក់៖</b> <b>${analysis.scam.riskLevel}</b>\n` +
+      `🔍 <b>មូលហេតុ៖</b> ${escape(analysis.scam.reasonKhmer)}`,
+      { parse_mode: 'HTML' }
+    );
+  } else {
+    await ctx.reply(
+      `✅ <b>មិនរកឃើញតំណភ្ជាប់ ឬសញ្ញាបោកប្រាស់ (OTP/Scam) ច្បាស់លាស់ទេ។</b>`,
+      { parse_mode: 'HTML' }
+    );
+  }
+}
+
+/**
+ * Command /reminders
+ * Lists active smart reminders / appointments extracted by AI or added manually.
+ */
+export async function handleRemindersCommand(ctx: BotContext): Promise<void> {
+  const reminders = await reminderRepository.listReminders(false, 15);
+  if (reminders.length === 0) {
+    await ctx.reply(
+      `📅 <b>កាលវិភាគណាត់ជួប & ការងារ (Smart Reminders)៖</b>\n\n` +
+      `<i>មិនទាន់មានកាលវិភាគណាត់ជួបនៅឡើយទេ។</i>\n` +
+      `ពេលមានអ្នកឆាតណាត់ម៉ោង ឬកិច្ចការសំខាន់ Bot នឹងកត់ត្រាទុកទីនេះដោយស្វ័យប្រវត្តិ!`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [`📅 <b>បញ្ជីកាលវិភាគ & ការងាររង់ចាំ (${reminders.length})៖</b>`, ``];
+
+  for (let i = 0; i < reminders.length; i++) {
+    const r = reminders[i]!;
+    const dueStr = r.dueAt
+      ? new Date(r.dueAt.getTime() + 7 * 3600000).toISOString().replace('T', ' ').slice(0, 16) + ' ICT'
+      : 'គ្មានម៉ោងកំណត់';
+    lines.push(`<b>${i + 1}. 📌 ${escape(r.title)}</b>`);
+    lines.push(`   • ⏰ <code>${dueStr}</code>${r.senderName ? ` | 👤 ${escape(r.senderName)}` : ''}`);
+    if (r.details) lines.push(`   • 📝 ${escape(r.details)}`);
+  }
+
+  await ctx.reply(lines.join('\n'), { parse_mode: 'HTML' });
 }
 
