@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
-import { InlineKeyboard, type Api } from 'grammy';
+import { InlineKeyboard, InputFile, type Api } from 'grammy';
 import { getEnv } from '../config/env.js';
 import { botSettingRepository } from '../database/repositories/botSetting.repository.js';
 import { logger } from '../utils/logger.js';
@@ -173,7 +173,7 @@ export class DashboardAuthService {
     }
 
     const faceReq = await webauthnService.isFaceRequiredOnLogin();
-    if (faceReq && (await webauthnService.hasPasskeys())) {
+    if (faceReq) {
       return false;
     }
 
@@ -191,10 +191,43 @@ export class DashboardAuthService {
     return ict.toISOString().replace('T', ' ').slice(0, 19) + ' ICT';
   }
 
-  private async notifyAdmins(botApi: Api | undefined, html: string, keyboard?: InlineKeyboard): Promise<void> {
+  parseFaceImageBuffer(base64Input?: string): Buffer | null {
+    if (!base64Input || typeof base64Input !== 'string') return null;
+    try {
+      const stripped = base64Input.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
+      if (!stripped || stripped.length > 3_000_000) return null;
+      const buf = Buffer.from(stripped, 'base64');
+      if (buf.length < 400 || buf.length > 2 * 1024 * 1024) return null;
+      const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
+      const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+      if (!isJpeg && !isPng) return null;
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+
+  private async notifyAdmins(
+    botApi: Api | undefined,
+    html: string,
+    keyboard?: InlineKeyboard,
+    facePhotoBuf?: Buffer | null
+  ): Promise<void> {
     if (!botApi) return;
     const env = getEnv();
     for (const adminId of env.ADMIN_IDS) {
+      if (facePhotoBuf) {
+        try {
+          await botApi.sendPhoto(adminId.toString(), new InputFile(facePhotoBuf, 'face_scan_login.jpg'), {
+            caption: html.slice(0, 1024),
+            parse_mode: 'HTML',
+            ...(keyboard ? { reply_markup: keyboard } : {}),
+          });
+          continue;
+        } catch (photoErr) {
+          logger.warn({ photoErr }, 'Failed to send face photo alert, falling back to text alert');
+        }
+      }
       await botApi
         .sendMessage(adminId.toString(), html, {
           parse_mode: 'HTML',
@@ -207,16 +240,18 @@ export class DashboardAuthService {
   async initiateLogin(
     secretAttempt: string,
     meta: { ip: string; userAgent: string },
-    botApi?: Api
+    botApi?: Api,
+    faceImageBase64?: string
   ): Promise<{
     ok: boolean;
-    status: 'APPROVED' | 'PENDING_2FA' | 'REQUIRE_FACE' | 'INVALID_KEY';
+    status: 'APPROVED' | 'PENDING_2FA' | 'REQUIRE_FACE' | 'REQUIRE_CAMERA_FACE' | 'INVALID_KEY';
     sessionToken?: string;
     requestId?: string;
   }> {
     const currentSecret = await this.getDashboardSecret();
     const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const timeStr = this.formatIctTime();
+    const facePhotoBuf = this.parseFaceImageBuffer(faceImageBase64);
 
     if (secretAttempt !== currentSecret) {
       await this.notifyAdmins(
@@ -225,14 +260,21 @@ export class DashboardAuthService {
           `⚠️ មានការព្យាយាមចូល Web Dashboard ដោយប្រើលេខសម្ងាត់ខុស!\n` +
           `🌐 <b>IP:</b> <code>${escape(meta.ip)}</code>\n` +
           `💻 <b>Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
-          `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>`
+          `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>`,
+        undefined,
+        facePhotoBuf
       );
       return { ok: false, status: 'INVALID_KEY' };
     }
 
     const faceRequired = await webauthnService.isFaceRequiredOnLogin();
-    if (faceRequired && (await webauthnService.hasPasskeys())) {
-      return { ok: true, status: 'REQUIRE_FACE' };
+    if (faceRequired) {
+      if (await webauthnService.hasPasskeys()) {
+        return { ok: true, status: 'REQUIRE_FACE' };
+      }
+      if (!facePhotoBuf) {
+        return { ok: true, status: 'REQUIRE_CAMERA_FACE' };
+      }
     }
 
     const twoFa = await this.isTwoFactorEnabled();
@@ -240,16 +282,18 @@ export class DashboardAuthService {
       const sessionToken = this.createSession(meta.ip, meta.userAgent);
       await this.notifyAdmins(
         botApi,
-        `🔐 <b>[WEB DASHBOARD LOGIN ALERT]</b>\n\n` +
+        `🔐 <b>[WEB DASHBOARD LOGIN ALERT${facePhotoBuf ? ' + FACE PHOTO' : ''}]</b>\n\n` +
           `✅ មានការចូលប្រើប្រាស់ SOCHEAT Admin Portal ដោយជោគជ័យ។\n` +
           `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
           `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
-          `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`
+          `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`,
+        undefined,
+        facePhotoBuf
       );
       return { ok: true, status: 'APPROVED', sessionToken };
     }
 
-    // 2FA Approval Flow via Telegram Inline Buttons
+    // 2FA Approval Flow via Telegram Inline Buttons (with captured Face Photo if provided!)
     const requestId = crypto.randomBytes(10).toString('hex');
     this.pendingRequests.set(requestId, {
       id: requestId,
@@ -265,13 +309,14 @@ export class DashboardAuthService {
 
     await this.notifyAdmins(
       botApi,
-      `🔑 <b>[សំណើសុំចូល WEB DASHBOARD (2FA APPROVAL)]</b>\n\n` +
-        `មានអ្នកកំពុងបញ្ចូល Secret Key ត្រឹមត្រូវ ដើម្បីបើក Web Dashboard៖\n` +
+      `🔑 <b>[សំណើសុំចូល WEB DASHBOARD (2FA${facePhotoBuf ? ' + FACE PHOTO' : ''})]</b>\n\n` +
+        `មានអ្នកកំពុងព្យាយាមបើក Web Dashboard៖\n` +
         `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
         `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
         `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>\n\n` +
-        `<i>សូមចុចប៊ូតុងខាងក្រោមដើម្បីអនុញ្ញាត ឬបដិសេធ (ផុតកំណត់ក្នុង ២ នាទី)៖</i>`,
-      keyboard
+        `<i>សូមពិនិត្យរូបភាព និងចុចប៊ូតុងខាងក្រោម (ផុតកំណត់ក្នុង ២ នាទី)៖</i>`,
+      keyboard,
+      facePhotoBuf
     );
 
     return { ok: true, status: 'PENDING_2FA', requestId };
@@ -307,12 +352,14 @@ export class DashboardAuthService {
   async completeFaceLogin(
     meta: { ip: string; userAgent: string },
     deviceName: string,
-    botApi?: Api
+    botApi?: Api,
+    faceImageBase64?: string
   ): Promise<string> {
     await this.getDashboardSecret();
     const sessionToken = this.createSession(meta.ip, meta.userAgent);
     const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const timeStr = this.formatIctTime();
+    const facePhotoBuf = this.parseFaceImageBuffer(faceImageBase64);
 
     await this.notifyAdmins(
       botApi,
@@ -320,7 +367,9 @@ export class DashboardAuthService {
         `✅ បានស្កេនមុខ (Face Scan / Passkey) ចូល Dashboard ជោគជ័យ!\n` +
         `📱 <b>ឧបករណ៍៖</b> <code>${escape(deviceName)}</code>\n` +
         `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
-        `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`
+        `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`,
+      undefined,
+      facePhotoBuf
     );
 
     return sessionToken;

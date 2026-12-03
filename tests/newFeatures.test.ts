@@ -5,7 +5,7 @@ import { domainRuleRepository } from '../src/database/repositories/domainRule.re
 import { aiService } from '../src/services/ai.service.js';
 import { DashboardAuthService } from '../src/services/dashboardAuth.service.js';
 import { linkScannerService } from '../src/services/linkScanner.service.js';
-import { WebAuthnService } from '../src/services/webauthn.service.js';
+import { WebAuthnService, webauthnService } from '../src/services/webauthn.service.js';
 
 describe('Personal Security & Silent Assistant Features Suite', () => {
   describe('Link Scanner Enhancements (Unshortener, SSRF, Punycode, Domain Utils)', () => {
@@ -224,6 +224,65 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
 
       expect(verified.verified).toBe(true);
       expect(verified.deviceName).toBe('iPhone Face ID');
+    });
+
+    it('should validate face image buffer magic bytes and size limits', () => {
+      const auth = new DashboardAuthService();
+      const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 0xaa)]);
+      const dataUrl = `data:image/jpeg;base64,${validJpeg.toString('base64')}`;
+
+      const parsed = auth.parseFaceImageBuffer(dataUrl);
+      expect(parsed).toBeInstanceOf(Buffer);
+      expect(parsed?.length).toBe(validJpeg.length);
+
+      expect(auth.parseFaceImageBuffer('not-valid')).toBeNull();
+      const tooSmall = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x01]).toString('base64');
+      expect(auth.parseFaceImageBuffer(`data:image/jpeg;base64,${tooSmall}`)).toBeNull();
+
+      const badHeader = Buffer.alloc(600, 0x41).toString('base64');
+      expect(auth.parseFaceImageBuffer(`data:image/jpeg;base64,${badHeader}`)).toBeNull();
+    });
+
+    it('should require camera face snapshot and send photo to Telegram admins on login', async () => {
+      const auth = new DashboardAuthService();
+      vi.spyOn(auth, 'getDashboardSecret').mockResolvedValue('secret123');
+      vi.spyOn(auth, 'isTwoFactorEnabled').mockResolvedValue(false);
+      const faceReqSpy = vi.spyOn(webauthnService, 'isFaceRequiredOnLogin').mockResolvedValue(true);
+      const passkeySpy = vi.spyOn(webauthnService, 'hasPasskeys').mockResolvedValue(false);
+
+      const needCam = await auth.initiateLogin('secret123', { ip: '1.2.3.4', userAgent: 'Chrome' });
+      expect(needCam.ok).toBe(true);
+      expect(needCam.status).toBe('REQUIRE_CAMERA_FACE');
+
+      const sendPhoto = vi.fn().mockResolvedValue({});
+      const sendMessage = vi.fn().mockResolvedValue({});
+      const mockBotApi = { sendPhoto, sendMessage } as any;
+
+      const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 0xbb)]);
+      const faceDataUrl = `data:image/jpeg;base64,${validJpeg.toString('base64')}`;
+
+      const approved = await auth.initiateLogin(
+        'secret123',
+        { ip: '1.2.3.4', userAgent: 'Chrome' },
+        mockBotApi,
+        faceDataUrl
+      );
+      expect(approved.ok).toBe(true);
+      expect(approved.status).toBe('APPROVED');
+      expect(approved.sessionToken).toBeTruthy();
+      expect(sendPhoto).toHaveBeenCalled();
+
+      const faceToken = await auth.completeFaceLogin(
+        { ip: '5.6.7.8', userAgent: 'Edge' },
+        'Windows Hello',
+        mockBotApi,
+        faceDataUrl
+      );
+      expect(auth.isSessionValid(faceToken)).toBe(true);
+      expect(sendPhoto).toHaveBeenCalledTimes(2);
+
+      faceReqSpy.mockRestore();
+      passkeySpy.mockRestore();
     });
   });
 });

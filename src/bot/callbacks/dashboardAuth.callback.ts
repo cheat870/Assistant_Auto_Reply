@@ -25,12 +25,19 @@ export async function handleDashboardAuthCallback(ctx: BotContext): Promise<void
     text: approve ? '✅ បានអនុញ្ញាតឱ្យចូល Dashboard!' : '❌ បានបដិសេធការចូល Dashboard!',
   });
 
-  await ctx
-    .editMessageText(
-      approve
-        ? `✅ <b>[2FA APPROVED]</b>\nលោកអ្នកបានអនុញ្ញាតឱ្យចូល Web Dashboard ដោយជោគជ័យ! (ID: <code>${requestId}</code>)`
-        : `❌ <b>[2FA DENIED]</b>\nលោកអ្នកបានបដិសេធការចូល Web Dashboard ហើយ! (ID: <code>${requestId}</code>)`,
-      { parse_mode: 'HTML' }
-    )
-    .catch(() => {});
+  const resultText = approve
+    ? `✅ <b>[2FA APPROVED]</b>\nលោកអ្នកបានអនុញ្ញាតឱ្យចូល Web Dashboard ដោយជោគជ័យ! (ID: <code>${requestId}</code>)`
+    : `❌ <b>[2FA DENIED]</b>\nលោកអ្នកបានបដិសេធការចូល Web Dashboard ហើយ! (ID: <code>${requestId}</code>)`;
+
+  if (ctx.callbackQuery?.message?.photo) {
+    await ctx
+      .editMessageCaption({
+        caption: resultText,
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard(),
+      })
+      .catch(() => {});
+  } else {
+    await ctx.editMessageText(resultText, { parse_mode: 'HTML' }).catch(() => {});
+  }
 }

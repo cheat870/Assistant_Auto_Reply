@@ -545,17 +545,9 @@ export async function handleFaceCommand(ctx: BotContext): Promise<void> {
   }
 
   if (arg === 'on' || arg === 'true') {
-    if (!(await webauthnService.hasPasskeys())) {
-      await ctx.reply(
-        `⚠️ <b>មិនទាន់មានឧបករណ៍ Face ID / Passkey ចុះឈ្មោះនៅឡើយទេ!</b>\n\n` +
-        `សូមចូល Web Dashboard → ចុច <b>«🪪 ចុះឈ្មោះ Face»</b> ជាមុនសិន។`,
-        { parse_mode: 'HTML' }
-      );
-      return;
-    }
     await webauthnService.setFaceRequiredOnLogin(true);
     await ctx.reply(
-      `😊 <b>បានបើកការតម្រូវ Scan Face (Face ID / Hello) ពេល Login Dashboard រួចរាល់!</b>`,
+      `😊 <b>បានបើកការតម្រូវ Scan Face (ថតរូបមុខផ្ញើមក Telegram / Face ID) ពេល Login Dashboard រួចរាល់!</b>`,
       { parse_mode: 'HTML' }
     );
     return;

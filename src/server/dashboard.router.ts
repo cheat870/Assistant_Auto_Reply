@@ -108,8 +108,9 @@ export async function handleDashboardRoute(
     try {
       const body = await parseJsonBody(req);
       const keyAttempt = String(body.key || '').trim();
+      const faceImageBase64 = typeof body.faceImageBase64 === 'string' ? body.faceImageBase64 : undefined;
       const meta = dashboardAuthService.extractRequestMeta(req);
-      const result = await dashboardAuthService.initiateLogin(keyAttempt, meta, botApi);
+      const result = await dashboardAuthService.initiateLogin(keyAttempt, meta, botApi, faceImageBase64);
 
       if (!result.ok) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -187,7 +188,8 @@ export async function handleDashboardRoute(
       });
 
       const meta = dashboardAuthService.extractRequestMeta(req);
-      const sessionToken = await dashboardAuthService.completeFaceLogin(meta, deviceName, botApi);
+      const faceImageBase64 = typeof body.faceImageBase64 === 'string' ? body.faceImageBase64 : undefined;
+      const sessionToken = await dashboardAuthService.completeFaceLogin(meta, deviceName, botApi, faceImageBase64);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, status: 'APPROVED', sessionToken }));
     } catch (err: any) {
@@ -720,11 +722,6 @@ export async function handleDashboardRoute(
         }
         if (body.requireFaceOnLogin !== undefined) {
           const nextFace = Boolean(body.requireFaceOnLogin);
-          if (nextFace && !(await webauthnService.hasPasskeys())) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: 'សូមចុះឈ្មោះ Face ID / Passkey យ៉ាងតិច ១ ឧបករណ៍សិន!' }));
-            return true;
-          }
           await webauthnService.setFaceRequiredOnLogin(nextFace);
           if (nextFace) {
             issuedSession = dashboardAuthService.issueSessionForRequest(req);

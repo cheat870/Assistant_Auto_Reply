@@ -295,8 +295,13 @@
       <input type="password" id="authKeyInput" placeholder="Enter Secret Key..." onkeydown="if(event.key==='Enter') attemptLogin()" style="width: 100%; margin-bottom: 1rem;">
       <button class="btn" id="btnLoginSubmit" style="width: 100%;" onclick="attemptLogin()">ចូលដំណើរការ (Login)</button>
       <button class="btn hidden" id="btnFaceLogin" style="width: 100%; margin-top: 0.75rem; background: linear-gradient(135deg, #059669, #10b981);" onclick="attemptFaceLogin()">😊 ស្កេនមុខដើម្បីចូល (Face Scan / Passkey)</button>
+      <div id="faceCamBox" class="hidden" style="margin-top: 1rem; text-align: center;">
+        <video id="faceCamVideo" autoplay playsinline muted style="width: 140px; height: 140px; object-fit: cover; border-radius: 50%; border: 3px solid #10b981; box-shadow: 0 0 20px rgba(16,185,129,0.4); transform: scaleX(-1);"></video>
+        <canvas id="faceCamCanvas" class="hidden"></canvas>
+        <div style="font-size: 0.78rem; color: #34d399; margin-top: 0.4rem;">📸 កំពុងថតរូបមុខផ្ទៀងផ្ទាត់ផ្ញើទៅ Telegram...</div>
+      </div>
       <div id="loginFaceBox" class="hidden" style="margin-top: 1rem; padding: 0.85rem; border-radius: 10px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); font-size: 0.84rem; color: #6ee7b7;">
-        😊 <b>សូមស្កេនមុខរបស់អ្នក (Face ID / Windows Hello)</b> ដើម្បីបញ្ជាក់អត្តសញ្ញាណ!
+        😊 <b>សូមស្កេនមុខរបស់អ្នក (Face ID / Camera)</b> ដើម្បីបញ្ជាក់អត្តសញ្ញាណ!
       </div>
       <div id="login2faBox" class="hidden" style="margin-top: 1rem; padding: 0.85rem; border-radius: 10px; background: rgba(59,130,246,0.12); border: 1px solid rgba(59,130,246,0.35); font-size: 0.84rem; color: #93c5fd;">
         🔑 <b>កំពុងរង់ចាំការអនុញ្ញាត 2FA ពី Telegram...</b><br>សូមបើក Telegram ហើយចុចប៊ូតុង <b>«✅ អនុញ្ញាតឱ្យចូល»</b>
@@ -805,11 +810,16 @@
       }
     }
 
+    let loginRequireFace = false;
+    let loginHasPasskeys = false;
+
     async function loadLoginAuthMethods() {
       try {
         const res = await fetch('/api/dashboard/auth/methods');
         if (!res.ok) return;
         const m = await res.json();
+        loginRequireFace = !!m.requireFaceOnLogin;
+        loginHasPasskeys = !!m.hasPasskeys;
         const faceBtn = document.getElementById('btnFaceLogin');
         if (faceBtn) {
           if (m.hasPasskeys && window.PublicKeyCredential) {
@@ -819,6 +829,50 @@
           }
         }
       } catch (e) {}
+    }
+
+    async function captureFaceSnapshot(required = false) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (required) throw new Error('Browser នេះមិនគាំទ្រការបើកកាមេរ៉ា (Camera API) ទេ!');
+        return null;
+      }
+      const camBox = document.getElementById('faceCamBox');
+      const video = document.getElementById('faceCamVideo');
+      const canvas = document.getElementById('faceCamCanvas');
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+        if (camBox) camBox.classList.remove('hidden');
+        video.srcObject = stream;
+        await new Promise(resolve => {
+          if (video.readyState >= 2) return resolve();
+          video.onloadedmetadata = () => resolve();
+        });
+        await video.play().catch(() => {});
+        // Allow camera auto-exposure to settle cleanly (~650ms)
+        await new Promise(r => setTimeout(r, 650));
+
+        const w = video.videoWidth || 640;
+        const h = video.videoHeight || 480;
+        const scale = Math.min(1, 640 / w);
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.85);
+      } catch (err) {
+        if (required) {
+          throw new Error('សូមចុច Allow Camera ដើម្បីស្កេន និងថតរូបមុខផ្ញើទៅ Telegram!');
+        }
+        return null;
+      } finally {
+        if (stream) stream.getTracks().forEach(t => t.stop());
+        if (video) video.srcObject = null;
+        if (camBox) camBox.classList.add('hidden');
+      }
     }
 
     async function attemptLogin() {
@@ -835,19 +889,48 @@
       btn.disabled = true;
 
       try {
+        let faceImageBase64 = null;
+        if (loginRequireFace && !loginHasPasskeys) {
+          if (faceBox) faceBox.classList.remove('hidden');
+          faceImageBase64 = await captureFaceSnapshot(true);
+        }
+
         const res = await fetch('/api/dashboard/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: input }),
+          body: JSON.stringify({ key: input, ...(faceImageBase64 ? { faceImageBase64 } : {}) }),
         });
         const data = await res.json();
 
         if (!res.ok || !data.ok) {
+          if (faceBox) faceBox.classList.add('hidden');
           errEl.innerText = data.error || 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!';
           errEl.classList.remove('hidden');
           btn.disabled = false;
           return;
         }
+
+        if (data.status === 'REQUIRE_CAMERA_FACE') {
+          loginRequireFace = true;
+          if (faceBox) faceBox.classList.remove('hidden');
+          const retryPhoto = await captureFaceSnapshot(true);
+          const retryRes = await fetch('/api/dashboard/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: input, faceImageBase64: retryPhoto }),
+          });
+          const retryData = await retryRes.json();
+          if (faceBox) faceBox.classList.add('hidden');
+          if (!retryRes.ok || !retryData.ok) {
+            errEl.innerText = retryData.error || 'ការផ្ទៀងផ្ទាត់មិនជោគជ័យ!';
+            errEl.classList.remove('hidden');
+            btn.disabled = false;
+            return;
+          }
+          Object.assign(data, retryData);
+        }
+
+        if (faceBox) faceBox.classList.add('hidden');
 
         if (data.status === 'REQUIRE_FACE') {
           authToken = input;
@@ -897,7 +980,8 @@
           }, 2000);
         }
       } catch (e) {
-        errEl.innerText = '❌ មិនអាចតភ្ជាប់ទៅកាន់ Server';
+        if (faceBox) faceBox.classList.add('hidden');
+        errEl.innerText = e?.message || '❌ មិនអាចតភ្ជាប់ទៅកាន់ Server';
         errEl.classList.remove('hidden');
         btn.disabled = false;
       }
@@ -1708,6 +1792,9 @@
       if (faceBtn) faceBtn.disabled = true;
 
       try {
+        // Capture face photo via front camera to send to Telegram as visual audit proof
+        const faceImageBase64 = await captureFaceSnapshot(false);
+
         const optRes = await fetch('/api/dashboard/auth/webauthn/login-options', { method: 'POST' });
         const opts = await optRes.json();
         if (!optRes.ok) throw new Error(opts.error || 'No Face ID registered');
@@ -1728,6 +1815,7 @@
             clientDataJSON: bufToB64Url(assertion.response.clientDataJSON),
             authenticatorData: bufToB64Url(assertion.response.authenticatorData),
             signature: bufToB64Url(assertion.response.signature),
+            ...(faceImageBase64 ? { faceImageBase64 } : {}),
           }),
         });
         const verifyData = await verifyRes.json();
