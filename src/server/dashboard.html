@@ -291,7 +291,10 @@
     <div class="login-box">
       <div style="font-size: 2.5rem; margin-bottom: 1rem;">🔐</div>
       <h2 style="margin-bottom: 0.5rem;">SOCHEAT Admin Portal</h2>
-      <p style="color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.5rem;">សូមបញ្ចូល Secret Key ដើម្បីចូលដំណើរការ Dashboard</p>
+      <p style="color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1rem;">សូមបញ្ចូល Secret Key ដើម្បីចូលដំណើរការ Dashboard</p>
+      <div id="loginEnrolledFaceBadge" class="hidden" style="margin-bottom: 1rem; padding: 0.45rem 0.75rem; border-radius: 999px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); color: #34d399; font-size: 0.78rem; display: inline-block;">
+        🧬 AI Face Lock: បានចុះឈ្មោះរូបមុខម្ចាស់ <b id="loginEnrolledFaceCount">0</b> មុំ
+      </div>
       <input type="password" id="authKeyInput" placeholder="Enter Secret Key..." onkeydown="if(event.key==='Enter') attemptLogin()" style="width: 100%; margin-bottom: 1rem;">
       <button class="btn" id="btnLoginSubmit" style="width: 100%;" onclick="attemptLogin()">ចូលដំណើរការ (Login)</button>
       <button class="btn" id="btnCameraFaceLogin" style="width: 100%; margin-top: 0.75rem; background: linear-gradient(135deg, #059669, #10b981);" onclick="attemptCameraFaceLogin()">📸 ស្កេនមុខបើកកាមេរ៉ា (Open Camera Scan)</button>
@@ -504,6 +507,9 @@
             </div>
           </div>
           <div id="passkeysListBox" style="margin-bottom: 0.75rem; font-size: 0.78rem; color: var(--text-muted);"></div>
+          <div id="enrolledFaceRefsBox" style="margin-bottom: 0.85rem; padding: 0.7rem; border-radius: 10px; background: rgba(16,185,129,0.06); border: 1px solid rgba(16,185,129,0.22); font-size: 0.78rem; color: var(--text-muted);">
+            🧬 កំពុងពិនិត្យរូបមុខគំរូដែលបានរក្សាទុក...
+          </div>
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.85rem; padding: 0.75rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border);">
             <div>
               <div style="font-size: 0.88rem; font-weight: 600;">🔑 Telegram One-Click 2FA</div>
@@ -825,6 +831,16 @@
         const m = await res.json();
         loginRequireFace = !!m.requireFaceOnLogin;
         loginHasPasskeys = !!m.hasPasskeys;
+        const faceBadge = document.getElementById('loginEnrolledFaceBadge');
+        const faceCountEl = document.getElementById('loginEnrolledFaceCount');
+        if (faceBadge && faceCountEl) {
+          if (Number(m.enrolledFacesCount || 0) > 0) {
+            faceCountEl.innerText = String(m.enrolledFacesCount);
+            faceBadge.classList.remove('hidden');
+          } else {
+            faceBadge.classList.add('hidden');
+          }
+        }
         const faceBtn = document.getElementById('btnFaceLogin');
         if (faceBtn) {
           if (m.hasPasskeys && window.PublicKeyCredential) {
@@ -1822,6 +1838,25 @@
       ).join('');
     }
 
+    function renderEnrolledFaceRefs(count, refs) {
+      const box = document.getElementById('enrolledFaceRefsBox');
+      if (!box) return;
+      if (!count || !Array.isArray(refs) || refs.length === 0) {
+        box.innerHTML = '⚠️ មិនទាន់មានរូបមុខគំរូសម្រាប់ AI ផ្ទៀងផ្ទាត់នៅឡើយទេ។';
+        return;
+      }
+      const queryAuth = sessionToken ? 'session=' + encodeURIComponent(sessionToken) : 'key=' + encodeURIComponent(authToken);
+      const thumbsHtml = refs.map(r => {
+        const imgUrl = `/api/dashboard/face-references/image?file=${encodeURIComponent(r.filename)}&${queryAuth}`;
+        return `<div title="${escapeHtml(r.label)}" style="text-align: center;">
+          <img src="${imgUrl}" alt="${escapeHtml(r.label)}" style="width: 44px; height: 44px; object-fit: cover; border-radius: 50%; border: 2px solid rgba(52,211,153,0.6);">
+          <div style="font-size: 0.65rem; color: var(--text-muted); margin-top: 2px; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(r.label.split(' ')[0])}</div>
+        </div>`;
+      }).join('');
+      box.innerHTML = `<div style="margin-bottom: 0.5rem; color: #34d399; font-weight: 600;">🧬 រូបមុខម្ចាស់គណនីដែលបានរក្សាទុក (${count} មុំ - AI Verified):</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">${thumbsHtml}</div>`;
+    }
+
     async function loadSecuritySettings() {
       try {
         const res = await fetch('/api/dashboard/security-settings', { headers: getAuthHeaders() });
@@ -1839,6 +1874,7 @@
         applyTwoFactorUI(!!data.twoFactorEnabled);
         applyFaceReqUI(!!data.requireFaceOnLogin);
         renderPasskeysList(data.passkeys || []);
+        renderEnrolledFaceRefs(data.enrolledFacesCount || 0, data.faceReferences || []);
       } catch (e) {}
     }
 

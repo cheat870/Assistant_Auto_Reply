@@ -49,6 +49,14 @@ export interface SilentTextAnalysis {
   reminder: ExtractedReminderResult;
 }
 
+export interface FaceMatchAnalysis {
+  isMatch: boolean;
+  confidence: number;
+  livenessOk: boolean;
+  matchedAngle?: string;
+  reasonKhmer: string;
+}
+
 export class AiService {
   private client: GoogleGenAI | null = null;
 
@@ -515,6 +523,85 @@ All Khmer text fields ("reasonKhmer", "title", "details") MUST be written strict
     } catch (err) {
       logger.warn({ err }, 'Gemini silent text analysis failed, falling back to heuristic check');
       return defaultResult;
+    }
+  }
+
+  /**
+   * Compares a live login camera snapshot against enrolled reference photos of the owner (SOCHEAT).
+   */
+  async verifyFaceMatch(
+    referenceImages: Array<{ label: string; base64: string; mimeType: string }>,
+    liveImageBase64: string,
+    liveMimeType: string = 'image/jpeg'
+  ): Promise<FaceMatchAnalysis | null> {
+    if (!referenceImages.length || !liveImageBase64 || !this.isAvailable()) {
+      return null;
+    }
+
+    try {
+      const prompt = `
+You are performing biometric face verification for personal security portal login.
+The first ${referenceImages.length} image(s) (${referenceImages.map((r, i) => `#${i + 1}:${r.label}`).join(', ')}) are ENROLLED REFERENCE PHOTOS of the authorized owner (SOCHEAT) across multiple angles.
+The LAST image is the LIVE CAMERA SNAPSHOT captured right now during login.
+
+Carefully compare stable facial biometrics (eye geometry, eyebrow ridge/markings, nose bridge/tip shape, lip structure, jawline, cheekbone proportions, ear/chin structure) while ignoring lighting, camera lens distortion, clothing, background, hair styling, or facial expression.
+Also check livenessOk: verify the last image shows an actual human face in front of a camera (not dark/covered, ceiling, wall, or obvious digital screen bezel photo-spoof).
+
+Rules:
+- Set "isMatch": true ONLY if the person in the last image is clearly the SAME person as the enrolled reference photos.
+- Set "isMatch": false if it is a different person, if no clear face is visible, or if uncertain.
+- Confidence should be 0 to 100.
+
+Output strictly JSON (no markdown fences):
+{
+  "isMatch": true or false,
+  "confidence": 0-100,
+  "livenessOk": true or false,
+  "matchedAngle": "front|left|right|up|down|smile|other",
+  "reasonKhmer": "ការពន្យល់ខ្លីជាភាសាខ្មែរ (ហាមប្រើភាសាផ្សេងក្រៅពីខ្មែរ)"
+}`;
+
+      const contents: any[] = [];
+      for (const ref of referenceImages) {
+        contents.push({
+          inlineData: {
+            data: ref.base64,
+            mimeType: ref.mimeType || 'image/jpeg',
+          },
+        });
+      }
+      contents.push({
+        inlineData: {
+          data: liveImageBase64,
+          mimeType: liveMimeType,
+        },
+      });
+      contents.push({ text: prompt });
+
+      const response = await this.generateWithFallback(contents);
+      const raw = response?.text || '';
+      if (!raw) return null;
+
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      const cleanJson = (jsonMatch ? jsonMatch[0] : raw).replace(/```json/g, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(cleanJson) as Partial<FaceMatchAnalysis>;
+
+      const confidence = Math.max(0, Math.min(100, Number(parsed.confidence ?? 0) || 0));
+      const livenessOk = parsed.livenessOk !== false;
+      const isMatch = Boolean(parsed.isMatch) && livenessOk && confidence >= 65;
+
+      return {
+        isMatch,
+        confidence,
+        livenessOk,
+        matchedAngle: parsed.matchedAngle,
+        reasonKhmer:
+          parsed.reasonKhmer?.trim() ||
+          (isMatch ? 'ផ្ទៀងផ្ទាត់មុខត្រូវគ្នានឹងម្ចាស់គណនី' : 'មុខមិនត្រូវគ្នានឹងម្ចាស់គណនីទេ'),
+      };
+    } catch (err) {
+      logger.warn({ err }, 'Gemini face verification failed');
+      return null;
     }
   }
 }

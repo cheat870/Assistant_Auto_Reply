@@ -6,6 +6,7 @@ import { domainRuleRepository } from '../src/database/repositories/domainRule.re
 import { aiService } from '../src/services/ai.service.js';
 import { DashboardAuthService } from '../src/services/dashboardAuth.service.js';
 import { linkScannerService } from '../src/services/linkScanner.service.js';
+import { ownerFaceService } from '../src/services/ownerFace.service.js';
 import { WebAuthnService, webauthnService } from '../src/services/webauthn.service.js';
 
 describe('Personal Security & Silent Assistant Features Suite', () => {
@@ -250,6 +251,15 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       vi.spyOn(auth, 'isTwoFactorEnabled').mockResolvedValue(false);
       const faceReqSpy = vi.spyOn(webauthnService, 'isFaceRequiredOnLogin').mockResolvedValue(true);
       const passkeySpy = vi.spyOn(webauthnService, 'hasPasskeys').mockResolvedValue(false);
+      const verifySpy = vi.spyOn(ownerFaceService, 'verifyLiveFace').mockResolvedValue({
+        enrolledCount: 9,
+        checked: true,
+        isMatch: true,
+        confidence: 95,
+        livenessOk: true,
+        matchedAngle: 'front',
+        reasonKhmer: 'ត្រូវគ្នា',
+      });
 
       const needCam = await auth.initiateLogin('secret123', { ip: '1.2.3.4', userAgent: 'Chrome' });
       expect(needCam.ok).toBe(true);
@@ -282,6 +292,7 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(auth.isSessionValid(faceToken)).toBe(true);
       expect(sendPhoto).toHaveBeenCalledTimes(2);
 
+      verifySpy.mockRestore();
       faceReqSpy.mockRestore();
       passkeySpy.mockRestore();
     });
@@ -307,6 +318,16 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
 
       await expect(auth.initiateCameraFaceRequest({ ip: '9.9.9.9', userAgent: 'Android Chrome' })).rejects.toThrow();
 
+      const verifySpy = vi.spyOn(ownerFaceService, 'verifyLiveFace').mockResolvedValue({
+        enrolledCount: 9,
+        checked: true,
+        isMatch: true,
+        confidence: 92,
+        livenessOk: true,
+        matchedAngle: 'front',
+        reasonKhmer: 'ត្រូវគ្នានឹងម្ចាស់គណនី',
+      });
+
       const sendPhoto = vi.fn().mockResolvedValue({});
       const mockBotApi = { sendPhoto, sendMessage: vi.fn() } as any;
       const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 0xcc)]);
@@ -322,10 +343,62 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(reqRes.requestId).toBeTruthy();
       expect(sendPhoto).toHaveBeenCalledTimes(1);
 
-      expect(auth.resolvePending2FA(reqRes.requestId, true)).toBe(true);
-      const st = auth.checkPending2FA(reqRes.requestId);
+      expect(auth.resolvePending2FA(reqRes.requestId!, true)).toBe(true);
+      const st = auth.checkPending2FA(reqRes.requestId!);
       expect(st.status).toBe('APPROVED');
       expect(auth.isSessionValid(st.sessionToken)).toBe(true);
+
+      verifySpy.mockRestore();
+    });
+
+    it('should load 9 enrolled owner face reference photos and block mismatches', async () => {
+      ownerFaceService.clearCache();
+      expect(ownerFaceService.getEnrolledCount()).toBe(9);
+      const meta = ownerFaceService.listMetadata();
+      expect(meta).toHaveLength(9);
+      const firstPhoto = ownerFaceService.getReferencePhoto('face_01_front.jpg');
+      expect(firstPhoto).toBeTruthy();
+      expect(firstPhoto!.buffer[0]).toBe(0xff);
+      expect(firstPhoto!.buffer[1]).toBe(0xd8);
+      expect(ownerFaceService.getReferencePhoto('../package.json')).toBeNull();
+
+      const auth = new DashboardAuthService();
+      vi.spyOn(auth, 'getDashboardSecret').mockResolvedValue('secret123');
+      vi.spyOn(webauthnService, 'isFaceRequiredOnLogin').mockResolvedValue(true);
+      const mismatchSpy = vi.spyOn(ownerFaceService, 'verifyLiveFace').mockResolvedValue({
+        enrolledCount: 9,
+        checked: true,
+        isMatch: false,
+        confidence: 18,
+        livenessOk: true,
+        reasonKhmer: 'ទម្រង់មុខខុសពីម្ចាស់គណនី',
+      });
+
+      const sendPhoto = vi.fn().mockResolvedValue({});
+      const mockBotApi = { sendPhoto, sendMessage: vi.fn() } as any;
+      const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 0xdd)]);
+      const faceDataUrl = `data:image/jpeg;base64,${validJpeg.toString('base64')}`;
+
+      const blockedLogin = await auth.initiateLogin(
+        'secret123',
+        { ip: '10.0.0.5', userAgent: 'Chrome' },
+        mockBotApi,
+        faceDataUrl
+      );
+      expect(blockedLogin.ok).toBe(false);
+      expect(blockedLogin.status).toBe('FACE_MISMATCH');
+      expect(sendPhoto).toHaveBeenCalledTimes(1);
+
+      const blockedCam = await auth.initiateCameraFaceRequest(
+        { ip: '10.0.0.5', userAgent: 'Chrome' },
+        mockBotApi,
+        faceDataUrl
+      );
+      expect(blockedCam.ok).toBe(false);
+      expect(blockedCam.status).toBe('FACE_MISMATCH');
+      expect(sendPhoto).toHaveBeenCalledTimes(2);
+
+      mismatchSpy.mockRestore();
     });
   });
 });

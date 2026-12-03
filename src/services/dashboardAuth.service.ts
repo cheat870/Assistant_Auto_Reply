@@ -4,6 +4,7 @@ import { InlineKeyboard, InputFile, type Api } from 'grammy';
 import { getEnv } from '../config/env.js';
 import { botSettingRepository } from '../database/repositories/botSetting.repository.js';
 import { logger } from '../utils/logger.js';
+import { ownerFaceService, type OwnerFaceVerificationResult } from './ownerFace.service.js';
 import { webauthnService } from './webauthn.service.js';
 
 interface SessionRecord {
@@ -237,6 +238,20 @@ export class DashboardAuthService {
     }
   }
 
+  private formatFaceCheckLine(
+    faceCheck: OwnerFaceVerificationResult | null,
+    escape: (s: string) => string
+  ): string {
+    if (!faceCheck || faceCheck.enrolledCount === 0) return '';
+    if (faceCheck.checked && faceCheck.isMatch) {
+      return `🧬 <b>AI ផ្ទៀងផ្ទាត់មុខ:</b> ✅ ត្រូវគ្នា (${faceCheck.confidence}%)\n`;
+    }
+    if (faceCheck.checked && !faceCheck.isMatch) {
+      return `🧬 <b>AI ផ្ទៀងផ្ទាត់មុខ:</b> 🚨 មិនត្រូវគ្នា (${faceCheck.confidence}%) - ${escape(faceCheck.reasonKhmer)}\n`;
+    }
+    return `🧬 <b>AI ផ្ទៀងផ្ទាត់មុខ:</b> ⚠️ ${escape(faceCheck.reasonKhmer)}\n`;
+  }
+
   async initiateLogin(
     secretAttempt: string,
     meta: { ip: string; userAgent: string },
@@ -244,9 +259,10 @@ export class DashboardAuthService {
     faceImageBase64?: string
   ): Promise<{
     ok: boolean;
-    status: 'APPROVED' | 'PENDING_2FA' | 'REQUIRE_FACE' | 'REQUIRE_CAMERA_FACE' | 'INVALID_KEY';
+    status: 'APPROVED' | 'PENDING_2FA' | 'REQUIRE_FACE' | 'REQUIRE_CAMERA_FACE' | 'INVALID_KEY' | 'FACE_MISMATCH';
     sessionToken?: string;
     requestId?: string;
+    message?: string;
   }> {
     const currentSecret = await this.getDashboardSecret();
     const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -272,6 +288,30 @@ export class DashboardAuthService {
       return { ok: true, status: 'REQUIRE_CAMERA_FACE' };
     }
 
+    let faceCheck: OwnerFaceVerificationResult | null = null;
+    if (facePhotoBuf) {
+      faceCheck = await ownerFaceService.verifyLiveFace(facePhotoBuf);
+      if (faceCheck.checked && !faceCheck.isMatch) {
+        await this.notifyAdmins(
+          botApi,
+          `🚨 <b>[INTRUDER ALERT: FACE MISMATCH!]</b>\n\n` +
+            `⛔ មានការស្កេនមុខមិនត្រូវគ្នានឹងរូបម្ចាស់គណនី (SOCHEAT)!\n` +
+            this.formatFaceCheckLine(faceCheck, escape) +
+            `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
+            `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
+            `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>`,
+          undefined,
+          facePhotoBuf
+        );
+        return {
+          ok: false,
+          status: 'FACE_MISMATCH',
+          message: `❌ មុខមិនត្រូវគ្នានឹងម្ចាស់គណនី (${faceCheck.confidence}%)៖ ${faceCheck.reasonKhmer}`,
+        };
+      }
+    }
+
+    const aiLine = this.formatFaceCheckLine(faceCheck, escape);
     const twoFa = await this.isTwoFactorEnabled();
     if (!twoFa) {
       const sessionToken = this.createSession(meta.ip, meta.userAgent);
@@ -279,6 +319,7 @@ export class DashboardAuthService {
         botApi,
         `🔐 <b>[WEB DASHBOARD LOGIN ALERT${facePhotoBuf ? ' + FACE PHOTO' : ''}]</b>\n\n` +
           `✅ មានការចូលប្រើប្រាស់ SOCHEAT Admin Portal ដោយជោគជ័យ។\n` +
+          aiLine +
           `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
           `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
           `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`,
@@ -288,7 +329,7 @@ export class DashboardAuthService {
       return { ok: true, status: 'APPROVED', sessionToken };
     }
 
-    // 2FA Approval Flow via Telegram Inline Buttons (with captured Face Photo if provided!)
+    // 2FA Approval Flow via Telegram Inline Buttons (with captured Face Photo & AI match verdict!)
     const requestId = crypto.randomBytes(10).toString('hex');
     this.pendingRequests.set(requestId, {
       id: requestId,
@@ -306,6 +347,7 @@ export class DashboardAuthService {
       botApi,
       `🔑 <b>[សំណើសុំចូល WEB DASHBOARD (2FA${facePhotoBuf ? ' + FACE PHOTO' : ''})]</b>\n\n` +
         `មានអ្នកកំពុងព្យាយាមបើក Web Dashboard៖\n` +
+        aiLine +
         `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
         `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
         `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>\n\n` +
@@ -348,11 +390,35 @@ export class DashboardAuthService {
     meta: { ip: string; userAgent: string },
     botApi?: Api,
     faceImageBase64?: string
-  ): Promise<{ ok: boolean; status: 'PENDING_2FA'; requestId: string }> {
+  ): Promise<{ ok: boolean; status: 'PENDING_2FA' | 'FACE_MISMATCH'; requestId?: string; message?: string }> {
     await this.getDashboardSecret();
     const facePhotoBuf = this.parseFaceImageBuffer(faceImageBase64);
     if (!facePhotoBuf) {
       throw new Error('សូមបើកកាមេរ៉ា និងថតរូបមុខឱ្យបានច្បាស់ជាមុនសិន!');
+    }
+
+    const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const timeStr = this.formatIctTime();
+    const faceCheck = await ownerFaceService.verifyLiveFace(facePhotoBuf);
+    const aiLine = this.formatFaceCheckLine(faceCheck, escape);
+
+    if (faceCheck.checked && !faceCheck.isMatch) {
+      await this.notifyAdmins(
+        botApi,
+        `🚨 <b>[CAMERA FACE SCAN REJECTED!]</b>\n\n` +
+          `⛔ មានអ្នកស្កេនមុខដោយកាមេរ៉ា តែមិនត្រូវគ្នានឹងរូបម្ចាស់គណនី (SOCHEAT)!\n` +
+          aiLine +
+          `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
+          `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
+          `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>`,
+        undefined,
+        facePhotoBuf
+      );
+      return {
+        ok: false,
+        status: 'FACE_MISMATCH',
+        message: `❌ មុខមិនត្រូវគ្នានឹងម្ចាស់គណនី (${faceCheck.confidence}%)៖ ${faceCheck.reasonKhmer}`,
+      };
     }
 
     // Prune expired requests and prevent pending spam
@@ -370,8 +436,6 @@ export class DashboardAuthService {
       expiresAt: now + PENDING_2FA_TTL_MS,
     });
 
-    const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const timeStr = this.formatIctTime();
     const keyboard = new InlineKeyboard()
       .text('✅ អនុញ្ញាតឱ្យចូល', `dashauth:approve:${requestId}`)
       .text('❌ បដិសេធ', `dashauth:deny:${requestId}`);
@@ -380,6 +444,7 @@ export class DashboardAuthService {
       botApi,
       `📸 <b>[សំណើសុំចូលដោយ CAMERA FACE SCAN]</b>\n\n` +
         `មានអ្នកស្កេនមុខតាមកាមេរ៉ាដើម្បីចូល Web Dashboard៖\n` +
+        aiLine +
         `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
         `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
         `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>\n\n` +
@@ -402,11 +467,14 @@ export class DashboardAuthService {
     const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const timeStr = this.formatIctTime();
     const facePhotoBuf = this.parseFaceImageBuffer(faceImageBase64);
+    const faceCheck = facePhotoBuf ? await ownerFaceService.verifyLiveFace(facePhotoBuf) : null;
+    const aiLine = this.formatFaceCheckLine(faceCheck, escape);
 
     await this.notifyAdmins(
       botApi,
       `😊 <b>[WEB DASHBOARD FACE ID LOGIN]</b>\n\n` +
         `✅ បានស្កេនមុខ (Face Scan / Passkey) ចូល Dashboard ជោគជ័យ!\n` +
+        aiLine +
         `📱 <b>ឧបករណ៍៖</b> <code>${escape(deviceName)}</code>\n` +
         `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
         `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`,

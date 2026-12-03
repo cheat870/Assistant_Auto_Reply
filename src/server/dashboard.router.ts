@@ -16,6 +16,7 @@ import { backupService } from '../services/backup.service.js';
 import { dailyReportService } from '../services/dailyReport.service.js';
 import { dashboardAuthService } from '../services/dashboardAuth.service.js';
 import { linkScannerService } from '../services/linkScanner.service.js';
+import { ownerFaceService } from '../services/ownerFace.service.js';
 import { systemMaintenanceService } from '../services/systemMaintenance.service.js';
 import { webauthnService } from '../services/webauthn.service.js';
 
@@ -114,7 +115,7 @@ export async function handleDashboardRoute(
 
       if (!result.ok) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!', status: result.status }));
+        res.end(JSON.stringify({ error: result.message || 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!', status: result.status }));
         return true;
       }
 
@@ -152,7 +153,14 @@ export async function handleDashboardRoute(
         dashboardAuthService.isTwoFactorEnabled(),
       ]);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ hasPasskeys, requireFaceOnLogin, twoFactorEnabled }));
+      res.end(
+        JSON.stringify({
+          hasPasskeys,
+          requireFaceOnLogin,
+          twoFactorEnabled,
+          enrolledFacesCount: ownerFaceService.getEnrolledCount(),
+        })
+      );
     } catch (err: any) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: err.message }));
@@ -181,6 +189,11 @@ export async function handleDashboardRoute(
       const faceImageBase64 = typeof body.faceImageBase64 === 'string' ? body.faceImageBase64 : undefined;
       const meta = dashboardAuthService.extractRequestMeta(req);
       const result = await dashboardAuthService.initiateCameraFaceRequest(meta, botApi, faceImageBase64);
+      if (!result.ok) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: result.message || 'មុខមិនត្រូវគ្នានឹងម្ចាស់គណនី!', status: result.status }));
+        return true;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(result));
     } catch (err: any) {
@@ -716,11 +729,33 @@ export async function handleDashboardRoute(
           webauthnService.listPasskeys(),
         ]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ twoFactorEnabled, requireFaceOnLogin, passkeys }));
+        res.end(
+          JSON.stringify({
+            twoFactorEnabled,
+            requireFaceOnLogin,
+            passkeys,
+            enrolledFacesCount: ownerFaceService.getEnrolledCount(),
+            faceReferences: ownerFaceService.listMetadata(),
+          })
+        );
       } catch (err: any) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));
       }
+      return true;
+    }
+
+    // GET /api/dashboard/face-references/image?file=... (Authenticated: returns stored owner face thumbnail)
+    if (req.method === 'GET' && url.pathname === '/api/dashboard/face-references/image') {
+      const file = url.searchParams.get('file') || '';
+      const photo = ownerFaceService.getReferencePhoto(file);
+      if (!photo) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Reference photo not found' }));
+        return true;
+      }
+      res.writeHead(200, { 'Content-Type': photo.mimeType, 'Cache-Control': 'private, max-age=3600' });
+      res.end(photo.buffer);
       return true;
     }
 

@@ -12,3 +12,14 @@ if (fs.existsSync(src)) {
 } else {
   console.warn(`⚠ Warning: ${src} not found`);
 }
+
+const faceSrcDir = path.resolve('src/assets/owner-face');
+const faceDestDir = path.resolve('dist/assets/owner-face');
+if (fs.existsSync(faceSrcDir)) {
+  fs.mkdirSync(faceDestDir, { recursive: true });
+  const files = fs.readdirSync(faceSrcDir).filter(f => /\.(jpe?g|png|webp)$/i.test(f));
+  for (const file of files) {
+    fs.copyFileSync(path.join(faceSrcDir, file), path.join(faceDestDir, file));
+  }
+  console.log(`✔ Copied ${files.length} owner face reference photo(s) -> ${faceDestDir}`);
+}
