@@ -650,15 +650,28 @@ export async function handleDashboardRoute(
     if (req.method === 'POST' && url.pathname === '/api/dashboard/security-settings') {
       try {
         const body = await parseJsonBody(req);
+        let issuedSession: string | undefined;
         if (body.twoFactorEnabled !== undefined) {
-          await dashboardAuthService.setTwoFactorEnabled(Boolean(body.twoFactorEnabled));
+          const next2fa = Boolean(body.twoFactorEnabled);
+          await dashboardAuthService.setTwoFactorEnabled(next2fa);
+          // Issue a valid session token immediately so enabling 2FA doesn't lock out the current session
+          if (next2fa) {
+            issuedSession = dashboardAuthService.issueSessionForRequest(req);
+          }
         }
         if (body.newSecretKey) {
           await dashboardAuthService.setDashboardSecret(String(body.newSecretKey));
         }
         const twoFactorEnabled = await dashboardAuthService.isTwoFactorEnabled();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: true, twoFactorEnabled, keyChanged: Boolean(body.newSecretKey) }));
+        res.end(
+          JSON.stringify({
+            success: true,
+            twoFactorEnabled,
+            keyChanged: Boolean(body.newSecretKey),
+            ...(issuedSession ? { sessionToken: issuedSession } : {}),
+          })
+        );
       } catch (err: any) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));

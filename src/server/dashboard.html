@@ -1487,35 +1487,71 @@
 
     let currentTwoFactorEnabled = false;
 
+    function applyTwoFactorUI(enabled) {
+      currentTwoFactorEnabled = !!enabled;
+      const btn = document.getElementById('btnToggle2FA');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = currentTwoFactorEnabled ? '🔐 2FA: បើក (ON)' : '⚪ 2FA: បិទ (OFF)';
+        btn.style.background = currentTwoFactorEnabled ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255,255,255,0.08)';
+        btn.style.color = currentTwoFactorEnabled ? '#34d399' : '#fff';
+      }
+    }
+
     async function loadSecuritySettings() {
       try {
         const res = await fetch('/api/dashboard/security-settings', { headers: getAuthHeaders() });
+        if (res.status === 401) {
+          sessionToken = '';
+          authToken = '';
+          localStorage.removeItem('socheat_dashboard_session');
+          localStorage.removeItem('socheat_dashboard_token');
+          document.getElementById('loginOverlay').classList.remove('hidden');
+          return;
+        }
         if (!res.ok) return;
         const data = await res.json();
-        currentTwoFactorEnabled = !!data.twoFactorEnabled;
-        const btn = document.getElementById('btnToggle2FA');
-        if (btn) {
-          btn.innerText = currentTwoFactorEnabled ? '🔐 2FA: បើក (ON)' : '⚪ 2FA: បិទ (OFF)';
-          btn.style.background = currentTwoFactorEnabled ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255,255,255,0.08)';
-          btn.style.color = currentTwoFactorEnabled ? '#34d399' : '#fff';
-        }
+        applyTwoFactorUI(!!data.twoFactorEnabled);
       } catch (e) {}
     }
 
     async function toggleDashboard2FA() {
       const next = !currentTwoFactorEnabled;
-      const msg = next
-        ? 'បើក Telegram 2FA Approval? រាល់ពេល Login Dashboard ត្រូវចុចអនុញ្ញាតក្នុង Telegram ជាមុន!'
-        : 'បិទ Telegram 2FA Approval?';
-      if (!confirm(msg)) return;
-      const res = await fetch('/api/dashboard/security-settings', {
-        method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ twoFactorEnabled: next }),
-      });
-      if (res.ok) {
-        loadSecuritySettings();
-        showLiveToast(next ? '🔐 បានបើក Telegram 2FA Approval!' : '🔓 បានបិទ Telegram 2FA!');
+      const btn = document.getElementById('btnToggle2FA');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = '⏳ កំពុងប្តូរ...';
+      }
+      try {
+        const res = await fetch('/api/dashboard/security-settings', {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ twoFactorEnabled: next }),
+        });
+        if (res.status === 401) {
+          sessionToken = '';
+          authToken = '';
+          localStorage.removeItem('socheat_dashboard_session');
+          localStorage.removeItem('socheat_dashboard_token');
+          document.getElementById('loginOverlay').classList.remove('hidden');
+          showLiveToast('🔐 សូម Login ម្តងទៀតដើម្បីបញ្ជាក់ 2FA!');
+          return;
+        }
+        const data = await res.json();
+        if (res.ok) {
+          if (data.sessionToken) {
+            sessionToken = data.sessionToken;
+            localStorage.setItem('socheat_dashboard_session', sessionToken);
+          }
+          applyTwoFactorUI(!!data.twoFactorEnabled);
+          showLiveToast(data.twoFactorEnabled ? '🔐 បានបើក Telegram 2FA Approval!' : '🔓 បានបិទ Telegram 2FA!');
+        } else {
+          applyTwoFactorUI(currentTwoFactorEnabled);
+          alert('❌ មិនអាចផ្លាស់ប្តូរ 2FA បានទេ: ' + (data.error || 'Error'));
+        }
+      } catch (e) {
+        applyTwoFactorUI(currentTwoFactorEnabled);
+        alert('❌ បរាជ័យក្នុងការតភ្ជាប់ទៅកាន់ Server');
       }
     }
 

@@ -27,18 +27,23 @@ const PENDING_2FA_TTL_MS = 2 * 60 * 1000; // 2 minutes
 
 export class DashboardAuthService {
   private sessions = new Map<string, SessionRecord>();
+  private revokedTokens = new Set<string>();
   private pendingRequests = new Map<string, Pending2FARequest>();
+  private cachedSecret: string | null = null;
 
   async getDashboardSecret(): Promise<string> {
     try {
       const dbSecret = await botSettingRepository.getSetting('DASHBOARD_SECRET');
       if (dbSecret && dbSecret.trim()) {
-        return dbSecret.trim();
+        this.cachedSecret = dbSecret.trim();
+        return this.cachedSecret;
       }
     } catch {
       // fallback to env
     }
-    return getEnv().DASHBOARD_SECRET;
+    const envSecret = getEnv().DASHBOARD_SECRET;
+    this.cachedSecret = envSecret;
+    return envSecret;
   }
 
   async setDashboardSecret(newSecret: string): Promise<void> {
@@ -47,7 +52,7 @@ export class DashboardAuthService {
       throw new Error('Secret key must be at least 6 characters long');
     }
     await botSettingRepository.setSetting('DASHBOARD_SECRET', clean, 'Web Dashboard Secret Key');
-    // Invalidate all existing sessions on password change
+    this.cachedSecret = clean;
     this.sessions.clear();
   }
 
@@ -78,32 +83,63 @@ export class DashboardAuthService {
     return { ip, userAgent };
   }
 
+  private getHmacKey(): string {
+    const secret = this.cachedSecret || getEnv().DASHBOARD_SECRET;
+    const botToken = getEnv().BOT_TOKEN || '';
+    return `${secret}:${botToken}`;
+  }
+
   private createSession(ip: string, userAgent: string): string {
-    const token = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
+    const expiresAt = now + SESSION_TTL_MS;
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const payload = `${expiresAt}.${nonce}`;
+    const sig = crypto.createHmac('sha256', this.getHmacKey()).update(payload).digest('hex');
+    const token = `${payload}.${sig}`;
     this.sessions.set(token, {
       token,
       ip,
       userAgent,
       createdAt: now,
-      expiresAt: now + SESSION_TTL_MS,
+      expiresAt,
     });
     return token;
   }
 
+  issueSessionForRequest(req: http.IncomingMessage): string {
+    const meta = this.extractRequestMeta(req);
+    return this.createSession(meta.ip, meta.userAgent);
+  }
+
   revokeSession(token: string): void {
-    if (token) this.sessions.delete(token);
+    if (token) {
+      this.sessions.delete(token);
+      this.revokedTokens.add(token);
+    }
   }
 
   isSessionValid(token: string | null | undefined): boolean {
-    if (!token) return false;
+    if (!token || this.revokedTokens.has(token)) return false;
     const rec = this.sessions.get(token);
-    if (!rec) return false;
-    if (Date.now() > rec.expiresAt) {
-      this.sessions.delete(token);
+    if (rec) {
+      if (Date.now() > rec.expiresAt) {
+        this.sessions.delete(token);
+        return false;
+      }
+      return true;
+    }
+
+    // Fallback stateless HMAC verification (survives Render restarts/cold starts)
+    const parts = token.split('.');
+    if (parts.length !== 3) return false;
+    const [expStr, nonce, sig] = parts;
+    const expiresAt = Number(expStr);
+    if (!expStr || !nonce || !sig || Number.isNaN(expiresAt) || Date.now() > expiresAt) {
       return false;
     }
-    return true;
+    const expectedSig = crypto.createHmac('sha256', this.getHmacKey()).update(`${expStr}.${nonce}`).digest('hex');
+    if (sig.length !== expectedSig.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig));
   }
 
   extractSessionToken(req: http.IncomingMessage, url: URL): string | null {
@@ -123,6 +159,7 @@ export class DashboardAuthService {
   }
 
   async isRequestAuthorized(req: http.IncomingMessage, url: URL): Promise<boolean> {
+    await this.getDashboardSecret();
     const sessionToken = this.extractSessionToken(req, url);
     if (this.isSessionValid(sessionToken)) {
       return true;
