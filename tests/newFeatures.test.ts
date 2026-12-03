@@ -1,8 +1,11 @@
+import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { prisma } from '../src/database/prisma.js';
 import { domainRuleRepository } from '../src/database/repositories/domainRule.repository.js';
 import { aiService } from '../src/services/ai.service.js';
 import { DashboardAuthService } from '../src/services/dashboardAuth.service.js';
 import { linkScannerService } from '../src/services/linkScanner.service.js';
+import { WebAuthnService } from '../src/services/webauthn.service.js';
 
 describe('Personal Security & Silent Assistant Features Suite', () => {
   describe('Link Scanner Enhancements (Unshortener, SSRF, Punycode, Domain Utils)', () => {
@@ -147,6 +150,80 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(done.status).toBe('APPROVED');
       expect(done.sessionToken).toBeTruthy();
       expect(auth.isSessionValid(done.sessionToken)).toBe(true);
+    });
+
+    it('should register and cryptographically verify ECDSA P-256 WebAuthn Face Scan assertion', async () => {
+      const webauthn = new WebAuthnService();
+      const rpId = 'assistant-auto-reply.onrender.com';
+
+      const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const spkiDer = publicKey.export({ format: 'der', type: 'spki' });
+      const spkiPem = publicKey.export({ format: 'pem', type: 'spki' }).toString();
+
+      vi.spyOn(prisma.dashboardPasskey, 'findMany').mockResolvedValueOnce([]);
+      const regOpts = await webauthn.generateRegistrationOptions(rpId);
+
+      const regClientData = Buffer.from(
+        JSON.stringify({
+          type: 'webauthn.create',
+          challenge: regOpts.challenge,
+          origin: `https://${rpId}`,
+        })
+      ).toString('base64url');
+
+      const mockPasskey = {
+        id: 'pk-1',
+        credentialId: 'cred-face-123',
+        publicKeyPem: spkiPem,
+        algorithm: -7,
+        counter: 0,
+        deviceName: 'iPhone Face ID',
+        createdAt: new Date(),
+        lastUsedAt: null,
+      };
+      vi.spyOn(prisma.dashboardPasskey, 'upsert').mockResolvedValueOnce(mockPasskey);
+
+      const saved = await webauthn.verifyAndSaveRegistration({
+        credentialId: 'cred-face-123',
+        publicKeyDerBase64: spkiDer.toString('base64url'),
+        algorithm: -7,
+        clientDataJSON: regClientData,
+        deviceName: 'iPhone Face ID',
+      });
+      expect(saved.credentialId).toBe('cred-face-123');
+
+      // Authentication assertion flow
+      vi.spyOn(prisma.dashboardPasskey, 'findMany').mockResolvedValueOnce([{ credentialId: 'cred-face-123' } as any]);
+      const authOpts = await webauthn.generateAuthenticationOptions(rpId);
+
+      const authClientDataBuf = Buffer.from(
+        JSON.stringify({
+          type: 'webauthn.get',
+          challenge: authOpts.challenge,
+          origin: `https://${rpId}`,
+        })
+      );
+      const rpIdHash = crypto.createHash('sha256').update(rpId).digest();
+      const flagsAndCounter = Buffer.from([0x05, 0x00, 0x00, 0x00, 0x01]); // UP (0x01) + UV (0x04) = 0x05
+      const authenticatorDataBuf = Buffer.concat([rpIdHash, flagsAndCounter]);
+
+      const clientDataHash = crypto.createHash('sha256').update(authClientDataBuf).digest();
+      const signedData = Buffer.concat([authenticatorDataBuf, clientDataHash]);
+      const signatureBuf = crypto.sign('sha256', signedData, privateKey);
+
+      vi.spyOn(prisma.dashboardPasskey, 'findUnique').mockResolvedValueOnce(mockPasskey);
+      vi.spyOn(prisma.dashboardPasskey, 'update').mockResolvedValueOnce(mockPasskey);
+
+      const verified = await webauthn.verifyAuthentication({
+        credentialId: 'cred-face-123',
+        clientDataJSON: authClientDataBuf.toString('base64url'),
+        authenticatorData: authenticatorDataBuf.toString('base64url'),
+        signature: signatureBuf.toString('base64url'),
+        rpId,
+      });
+
+      expect(verified.verified).toBe(true);
+      expect(verified.deviceName).toBe('iPhone Face ID');
     });
   });
 });

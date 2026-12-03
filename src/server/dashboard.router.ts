@@ -17,6 +17,7 @@ import { dailyReportService } from '../services/dailyReport.service.js';
 import { dashboardAuthService } from '../services/dashboardAuth.service.js';
 import { linkScannerService } from '../services/linkScanner.service.js';
 import { systemMaintenanceService } from '../services/systemMaintenance.service.js';
+import { webauthnService } from '../services/webauthn.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -138,6 +139,61 @@ export async function handleDashboardRoute(
     if (token) dashboardAuthService.revokeSession(token);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true }));
+    return true;
+  }
+
+  // GET /api/dashboard/auth/methods (Public: checks if Face Scan / 2FA is active)
+  if (req.method === 'GET' && url.pathname === '/api/dashboard/auth/methods') {
+    try {
+      const [hasPasskeys, requireFaceOnLogin, twoFactorEnabled] = await Promise.all([
+        webauthnService.hasPasskeys(),
+        webauthnService.isFaceRequiredOnLogin(),
+        dashboardAuthService.isTwoFactorEnabled(),
+      ]);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ hasPasskeys, requireFaceOnLogin, twoFactorEnabled }));
+    } catch (err: any) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return true;
+  }
+
+  // POST /api/dashboard/auth/webauthn/login-options
+  if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/webauthn/login-options') {
+    try {
+      const rpId = webauthnService.getRpId(req.headers.host, url);
+      const options = await webauthnService.generateAuthenticationOptions(rpId);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(options));
+    } catch (err: any) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return true;
+  }
+
+  // POST /api/dashboard/auth/webauthn/login-verify
+  if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/webauthn/login-verify') {
+    try {
+      const body = await parseJsonBody(req);
+      const rpId = webauthnService.getRpId(req.headers.host, url);
+      const { deviceName } = await webauthnService.verifyAuthentication({
+        credentialId: String(body.credentialId || ''),
+        clientDataJSON: String(body.clientDataJSON || ''),
+        authenticatorData: String(body.authenticatorData || ''),
+        signature: String(body.signature || ''),
+        rpId,
+      });
+
+      const meta = dashboardAuthService.extractRequestMeta(req);
+      const sessionToken = await dashboardAuthService.completeFaceLogin(meta, deviceName, botApi);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: 'APPROVED', sessionToken }));
+    } catch (err: any) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message || 'Face verification failed' }));
+    }
     return true;
   }
 
@@ -636,9 +692,13 @@ export async function handleDashboardRoute(
     // GET /api/dashboard/security-settings
     if (req.method === 'GET' && url.pathname === '/api/dashboard/security-settings') {
       try {
-        const twoFactorEnabled = await dashboardAuthService.isTwoFactorEnabled();
+        const [twoFactorEnabled, requireFaceOnLogin, passkeys] = await Promise.all([
+          dashboardAuthService.isTwoFactorEnabled(),
+          webauthnService.isFaceRequiredOnLogin(),
+          webauthnService.listPasskeys(),
+        ]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ twoFactorEnabled }));
+        res.end(JSON.stringify({ twoFactorEnabled, requireFaceOnLogin, passkeys }));
       } catch (err: any) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));
@@ -646,7 +706,7 @@ export async function handleDashboardRoute(
       return true;
     }
 
-    // POST /api/dashboard/security-settings (2FA toggle or Change Secret Key)
+    // POST /api/dashboard/security-settings (2FA toggle, Face Scan toggle, or Change Secret Key)
     if (req.method === 'POST' && url.pathname === '/api/dashboard/security-settings') {
       try {
         const body = await parseJsonBody(req);
@@ -654,26 +714,96 @@ export async function handleDashboardRoute(
         if (body.twoFactorEnabled !== undefined) {
           const next2fa = Boolean(body.twoFactorEnabled);
           await dashboardAuthService.setTwoFactorEnabled(next2fa);
-          // Issue a valid session token immediately so enabling 2FA doesn't lock out the current session
           if (next2fa) {
+            issuedSession = dashboardAuthService.issueSessionForRequest(req);
+          }
+        }
+        if (body.requireFaceOnLogin !== undefined) {
+          const nextFace = Boolean(body.requireFaceOnLogin);
+          if (nextFace && !(await webauthnService.hasPasskeys())) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'សូមចុះឈ្មោះ Face ID / Passkey យ៉ាងតិច ១ ឧបករណ៍សិន!' }));
+            return true;
+          }
+          await webauthnService.setFaceRequiredOnLogin(nextFace);
+          if (nextFace) {
             issuedSession = dashboardAuthService.issueSessionForRequest(req);
           }
         }
         if (body.newSecretKey) {
           await dashboardAuthService.setDashboardSecret(String(body.newSecretKey));
         }
-        const twoFactorEnabled = await dashboardAuthService.isTwoFactorEnabled();
+        const [twoFactorEnabled, requireFaceOnLogin, passkeys] = await Promise.all([
+          dashboardAuthService.isTwoFactorEnabled(),
+          webauthnService.isFaceRequiredOnLogin(),
+          webauthnService.listPasskeys(),
+        ]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
             success: true,
             twoFactorEnabled,
+            requireFaceOnLogin,
+            passkeys,
             keyChanged: Boolean(body.newSecretKey),
             ...(issuedSession ? { sessionToken: issuedSession } : {}),
           })
         );
       } catch (err: any) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/auth/webauthn/register-options
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/webauthn/register-options') {
+      try {
+        const rpId = webauthnService.getRpId(req.headers.host, url);
+        const options = await webauthnService.generateRegistrationOptions(rpId);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(options));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // POST /api/dashboard/auth/webauthn/register-verify
+    if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/webauthn/register-verify') {
+      try {
+        const body = await parseJsonBody(req);
+        const saved = await webauthnService.verifyAndSaveRegistration({
+          credentialId: String(body.credentialId || ''),
+          publicKeyDerBase64: String(body.publicKeyDerBase64 || ''),
+          algorithm: Number(body.algorithm) || -7,
+          clientDataJSON: String(body.clientDataJSON || ''),
+          deviceName: body.deviceName ? String(body.deviceName) : undefined,
+        });
+        await webauthnService.setFaceRequiredOnLogin(true);
+        const sessionToken = dashboardAuthService.issueSessionForRequest(req);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, passkey: saved, sessionToken }));
+      } catch (err: any) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return true;
+    }
+
+    // DELETE /api/dashboard/auth/webauthn/:id
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/dashboard/auth/webauthn/')) {
+      const id = url.pathname.replace('/api/dashboard/auth/webauthn/', '');
+      try {
+        await webauthnService.deletePasskey(id);
+        if (!(await webauthnService.hasPasskeys())) {
+          await webauthnService.setFaceRequiredOnLogin(false);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));
       }
       return true;

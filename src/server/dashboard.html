@@ -294,6 +294,10 @@
       <p style="color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.5rem;">សូមបញ្ចូល Secret Key ដើម្បីចូលដំណើរការ Dashboard</p>
       <input type="password" id="authKeyInput" placeholder="Enter Secret Key..." onkeydown="if(event.key==='Enter') attemptLogin()" style="width: 100%; margin-bottom: 1rem;">
       <button class="btn" id="btnLoginSubmit" style="width: 100%;" onclick="attemptLogin()">ចូលដំណើរការ (Login)</button>
+      <button class="btn hidden" id="btnFaceLogin" style="width: 100%; margin-top: 0.75rem; background: linear-gradient(135deg, #059669, #10b981);" onclick="attemptFaceLogin()">😊 ស្កេនមុខដើម្បីចូល (Face Scan / Passkey)</button>
+      <div id="loginFaceBox" class="hidden" style="margin-top: 1rem; padding: 0.85rem; border-radius: 10px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); font-size: 0.84rem; color: #6ee7b7;">
+        😊 <b>សូមស្កេនមុខរបស់អ្នក (Face ID / Windows Hello)</b> ដើម្បីបញ្ជាក់អត្តសញ្ញាណ!
+      </div>
       <div id="login2faBox" class="hidden" style="margin-top: 1rem; padding: 0.85rem; border-radius: 10px; background: rgba(59,130,246,0.12); border: 1px solid rgba(59,130,246,0.35); font-size: 0.84rem; color: #93c5fd;">
         🔑 <b>កំពុងរង់ចាំការអនុញ្ញាត 2FA ពី Telegram...</b><br>សូមបើក Telegram ហើយចុចប៊ូតុង <b>«✅ អនុញ្ញាតឱ្យចូល»</b>
       </div>
@@ -477,9 +481,20 @@
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.25rem;">
         <div class="card" style="margin-bottom: 0;">
           <div class="card-header">
-            <h3 class="card-title">🔐 សុវត្ថិភាព Web Portal (2FA & Secret Key)</h3>
+            <h3 class="card-title">🔐 សុវត្ថិភាព Web Portal (Face Scan, 2FA & Key)</h3>
           </div>
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 1rem; padding: 0.75rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border);">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.75rem; padding: 0.75rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border);">
+            <div>
+              <div style="font-size: 0.88rem; font-weight: 600;">😊 Scan Face ពេល Login (Face ID / Hello)</div>
+              <div style="font-size: 0.78rem; color: var(--text-muted);">តម្រូវឱ្យស្កេនមុខនៅពេលបើក Web Dashboard</div>
+            </div>
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end;">
+              <button class="btn" id="btnRegisterFace" onclick="registerFacePasskey()" style="font-size: 0.78rem; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.4); color: #34d399;">🪪 ចុះឈ្មោះ Face</button>
+              <button class="btn" id="btnToggleFaceReq" onclick="toggleFaceRequired()" style="font-size: 0.78rem; background: rgba(255,255,255,0.08);">⚪ បិទ</button>
+            </div>
+          </div>
+          <div id="passkeysListBox" style="margin-bottom: 0.75rem; font-size: 0.78rem; color: var(--text-muted);"></div>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.85rem; padding: 0.75rem; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border);">
             <div>
               <div style="font-size: 0.88rem; font-weight: 600;">🔑 Telegram One-Click 2FA</div>
               <div style="font-size: 0.78rem; color: var(--text-muted);">តម្រូវឱ្យចុចអនុញ្ញាតក្នុង Telegram មុនចូល Dashboard</div>
@@ -768,6 +783,7 @@
         navigator.serviceWorker.register('/sw.js').catch(() => {});
       }
       updateLiveBadgeUI();
+      loadLoginAuthMethods();
 
       if (sessionToken || authToken) {
         fetch('/api/dashboard/stats', { headers: getAuthHeaders() })
@@ -789,15 +805,33 @@
       }
     }
 
+    async function loadLoginAuthMethods() {
+      try {
+        const res = await fetch('/api/dashboard/auth/methods');
+        if (!res.ok) return;
+        const m = await res.json();
+        const faceBtn = document.getElementById('btnFaceLogin');
+        if (faceBtn) {
+          if (m.hasPasskeys && window.PublicKeyCredential) {
+            faceBtn.classList.remove('hidden');
+          } else {
+            faceBtn.classList.add('hidden');
+          }
+        }
+      } catch (e) {}
+    }
+
     async function attemptLogin() {
       const input = document.getElementById('authKeyInput').value.trim();
       const errEl = document.getElementById('loginError');
       const twoFaBox = document.getElementById('login2faBox');
+      const faceBox = document.getElementById('loginFaceBox');
       const btn = document.getElementById('btnLoginSubmit');
       if (!input) return;
 
       errEl.classList.add('hidden');
       twoFaBox.classList.add('hidden');
+      if (faceBox) faceBox.classList.add('hidden');
       btn.disabled = true;
 
       try {
@@ -812,6 +846,13 @@
           errEl.innerText = data.error || 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!';
           errEl.classList.remove('hidden');
           btn.disabled = false;
+          return;
+        }
+
+        if (data.status === 'REQUIRE_FACE') {
+          authToken = input;
+          btn.disabled = false;
+          await attemptFaceLogin();
           return;
         }
 
@@ -1486,6 +1527,23 @@
     }
 
     let currentTwoFactorEnabled = false;
+    let currentFaceRequired = false;
+
+    function b64UrlToBuf(b64url) {
+      const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+      const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+      const raw = atob(b64);
+      const arr = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+      return arr.buffer;
+    }
+
+    function bufToB64Url(buf) {
+      const bytes = new Uint8Array(buf);
+      let str = '';
+      for (let i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+      return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
 
     function applyTwoFactorUI(enabled) {
       currentTwoFactorEnabled = !!enabled;
@@ -1498,6 +1556,29 @@
       }
     }
 
+    function applyFaceReqUI(enabled) {
+      currentFaceRequired = !!enabled;
+      const btn = document.getElementById('btnToggleFaceReq');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = currentFaceRequired ? '😊 បើក (ON)' : '⚪ បិទ (OFF)';
+        btn.style.background = currentFaceRequired ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255,255,255,0.08)';
+        btn.style.color = currentFaceRequired ? '#34d399' : '#fff';
+      }
+    }
+
+    function renderPasskeysList(list) {
+      const box = document.getElementById('passkeysListBox');
+      if (!box) return;
+      if (!Array.isArray(list) || list.length === 0) {
+        box.innerHTML = '<i>មិនទាន់មានឧបករណ៍ Face ID / Passkey បានចុះឈ្មោះនៅឡើយទេ។</i>';
+        return;
+      }
+      box.innerHTML = '<b>📱 ឧបករណ៍ដែលបានចុះឈ្មោះ Face Scan៖</b> ' + list.map(p =>
+        `<span class="tag tag-blue" style="margin:2px 4px;">${escapeHtml(p.deviceName || 'Biometric')} <a href="#" onclick="deletePasskey('${p.id}');return false;" style="color:#f87171;margin-left:4px;text-decoration:none;">✖</a></span>`
+      ).join('');
+    }
+
     async function loadSecuritySettings() {
       try {
         const res = await fetch('/api/dashboard/security-settings', { headers: getAuthHeaders() });
@@ -1507,12 +1588,166 @@
           localStorage.removeItem('socheat_dashboard_session');
           localStorage.removeItem('socheat_dashboard_token');
           document.getElementById('loginOverlay').classList.remove('hidden');
+          loadLoginAuthMethods();
           return;
         }
         if (!res.ok) return;
         const data = await res.json();
         applyTwoFactorUI(!!data.twoFactorEnabled);
+        applyFaceReqUI(!!data.requireFaceOnLogin);
+        renderPasskeysList(data.passkeys || []);
       } catch (e) {}
+    }
+
+    async function registerFacePasskey() {
+      if (!window.PublicKeyCredential || !navigator.credentials) {
+        alert('❌ Browser នេះមិនគាំទ្រ WebAuthn Face ID / Windows Hello ទេ!');
+        return;
+      }
+      const btn = document.getElementById('btnRegisterFace');
+      if (btn) { btn.disabled = true; btn.innerText = '⏳ កំពុងបើកស្កេន...'; }
+      try {
+        const optRes = await fetch('/api/dashboard/auth/webauthn/register-options', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+        });
+        const opts = await optRes.json();
+        if (!optRes.ok) throw new Error(opts.error || 'Failed to get options');
+
+        opts.challenge = b64UrlToBuf(opts.challenge);
+        opts.user.id = b64UrlToBuf(opts.user.id);
+        if (Array.isArray(opts.excludeCredentials)) {
+          opts.excludeCredentials = opts.excludeCredentials.map(c => ({ ...c, id: b64UrlToBuf(c.id) }));
+        }
+
+        const cred = await navigator.credentials.create({ publicKey: opts });
+        if (!cred || !cred.response) throw new Error('ការចុះឈ្មោះត្រូវបានបោះបង់');
+
+        if (typeof cred.response.getPublicKey !== 'function') {
+          throw new Error('សូមប្រើ Chrome, Safari ឬ Edge ជំនាន់ថ្មី');
+        }
+        const pkDer = cred.response.getPublicKey();
+        const alg = cred.response.getPublicKeyAlgorithm();
+        const devLabel = /iPhone|iPad/i.test(navigator.userAgent)
+          ? 'iPhone / iPad Face ID'
+          : /Android/i.test(navigator.userAgent)
+            ? 'Android Face / Biometric'
+            : 'Windows Hello / PC Face';
+
+        const verifyRes = await fetch('/api/dashboard/auth/webauthn/register-verify', {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            credentialId: cred.id,
+            publicKeyDerBase64: bufToB64Url(pkDer),
+            algorithm: alg,
+            clientDataJSON: bufToB64Url(cred.response.clientDataJSON),
+            deviceName: devLabel,
+          }),
+        });
+        const verifyData = await verifyRes.json();
+        if (!verifyRes.ok) throw new Error(verifyData.error || 'Verification failed');
+
+        if (verifyData.sessionToken) {
+          sessionToken = verifyData.sessionToken;
+          localStorage.setItem('socheat_dashboard_session', sessionToken);
+        }
+        await loadSecuritySettings();
+        await loadLoginAuthMethods();
+        showLiveToast('😊 បានចុះឈ្មោះ Face Scan (Face ID / Hello) ដោយជោគជ័យ!');
+      } catch (err) {
+        alert('⚠️ ' + (err?.message || 'មិនអាចចុះឈ្មោះ Face Scan បានទេ (ត្រូវបើក Windows Hello / Face ID ជាមុន)'));
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '🪪 ចុះឈ្មោះ Face'; }
+      }
+    }
+
+    async function toggleFaceRequired() {
+      const next = !currentFaceRequired;
+      const btn = document.getElementById('btnToggleFaceReq');
+      if (btn) { btn.disabled = true; btn.innerText = '⏳...'; }
+      try {
+        const res = await fetch('/api/dashboard/security-settings', {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ requireFaceOnLogin: next }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert('⚠️ ' + (data.error || 'Error'));
+          applyFaceReqUI(currentFaceRequired);
+          return;
+        }
+        if (data.sessionToken) {
+          sessionToken = data.sessionToken;
+          localStorage.setItem('socheat_dashboard_session', sessionToken);
+        }
+        applyFaceReqUI(!!data.requireFaceOnLogin);
+        showLiveToast(data.requireFaceOnLogin ? '😊 បានបើក Face Scan ពេល Login!' : '⚪ បានបិទ Face Scan ពេល Login');
+      } catch (e) {
+        applyFaceReqUI(currentFaceRequired);
+      }
+    }
+
+    async function deletePasskey(id) {
+      if (!confirm('លុបឧបករណ៍ Face Scan នេះចេញមែនទេ?')) return;
+      await fetch('/api/dashboard/auth/webauthn/' + id, {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      });
+      await loadSecuritySettings();
+      await loadLoginAuthMethods();
+    }
+
+    async function attemptFaceLogin() {
+      const errEl = document.getElementById('loginError');
+      const faceBox = document.getElementById('loginFaceBox');
+      const faceBtn = document.getElementById('btnFaceLogin');
+      errEl.classList.add('hidden');
+      if (faceBox) faceBox.classList.remove('hidden');
+      if (faceBtn) faceBtn.disabled = true;
+
+      try {
+        const optRes = await fetch('/api/dashboard/auth/webauthn/login-options', { method: 'POST' });
+        const opts = await optRes.json();
+        if (!optRes.ok) throw new Error(opts.error || 'No Face ID registered');
+
+        opts.challenge = b64UrlToBuf(opts.challenge);
+        if (Array.isArray(opts.allowCredentials)) {
+          opts.allowCredentials = opts.allowCredentials.map(c => ({ ...c, id: b64UrlToBuf(c.id) }));
+        }
+
+        const assertion = await navigator.credentials.get({ publicKey: opts });
+        if (!assertion || !assertion.response) throw new Error('ការស្កេនមុខត្រូវបានបោះបង់');
+
+        const verifyRes = await fetch('/api/dashboard/auth/webauthn/login-verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            credentialId: assertion.id,
+            clientDataJSON: bufToB64Url(assertion.response.clientDataJSON),
+            authenticatorData: bufToB64Url(assertion.response.authenticatorData),
+            signature: bufToB64Url(assertion.response.signature),
+          }),
+        });
+        const verifyData = await verifyRes.json();
+        if (!verifyRes.ok || !verifyData.sessionToken) {
+          throw new Error(verifyData.error || 'Face scan failed');
+        }
+
+        sessionToken = verifyData.sessionToken;
+        localStorage.setItem('socheat_dashboard_session', sessionToken);
+        if (faceBox) faceBox.classList.add('hidden');
+        document.getElementById('loginOverlay').classList.add('hidden');
+        loadAllData();
+        if (liveAutoEnabled) startLivePolling();
+      } catch (err) {
+        if (faceBox) faceBox.classList.add('hidden');
+        errEl.innerText = '❌ ' + (err?.message || 'ស្កេនមុខមិនជោគជ័យ!');
+        errEl.classList.remove('hidden');
+      } finally {
+        if (faceBtn) faceBtn.disabled = false;
+      }
     }
 
     async function toggleDashboard2FA() {

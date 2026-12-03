@@ -265,3 +265,14 @@ model DomainRule {
 
   @@index([ruleType])
 }
+
+model DashboardPasskey {
+  id           String    @id @default(cuid())
+  credentialId String    @unique
+  publicKeyPem String    // Base64 DER SPKI or PEM formatted public key
+  algorithm    Int       @default(-7) // -7 = ES256 (ECDSA P-256), -257 = RS256
+  counter      Int       @default(0)
+  deviceName   String?
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+}

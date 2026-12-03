@@ -17,6 +17,7 @@ import {
   handleBackupCommand,
   handleBusyCommand,
   handleDailyReportCommand,
+  handleFaceCommand,
   handleLogsCommand,
   handlePendingCommand,
   handleRemindersCommand,
@@ -119,6 +120,7 @@ export function createBot(): Bot<BotContext> {
   bot.command(['reminders', 'todo'], requireAdmin, handleRemindersCommand);
   bot.command('backup', requireAdmin, handleBackupCommand);
   bot.command('2fa', requireAdmin, handle2FACommand);
+  bot.command(['face', 'faceid'], requireAdmin, handleFaceCommand);
 
   // Keyword Management Commands
   bot.command('keywords', requireAdmin, handleKeywordsCommand);

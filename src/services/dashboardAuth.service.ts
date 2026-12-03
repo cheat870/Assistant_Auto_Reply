@@ -4,6 +4,7 @@ import { InlineKeyboard, type Api } from 'grammy';
 import { getEnv } from '../config/env.js';
 import { botSettingRepository } from '../database/repositories/botSetting.repository.js';
 import { logger } from '../utils/logger.js';
+import { webauthnService } from './webauthn.service.js';
 
 interface SessionRecord {
   token: string;
@@ -165,9 +166,14 @@ export class DashboardAuthService {
       return true;
     }
 
-    // When 2FA is enabled, raw static key cannot bypass session verification
+    // When 2FA or Face Scan requirement is enabled, raw static key cannot bypass session verification
     const twoFa = await this.isTwoFactorEnabled();
     if (twoFa) {
+      return false;
+    }
+
+    const faceReq = await webauthnService.isFaceRequiredOnLogin();
+    if (faceReq && (await webauthnService.hasPasskeys())) {
       return false;
     }
 
@@ -204,7 +210,7 @@ export class DashboardAuthService {
     botApi?: Api
   ): Promise<{
     ok: boolean;
-    status: 'APPROVED' | 'PENDING_2FA' | 'INVALID_KEY';
+    status: 'APPROVED' | 'PENDING_2FA' | 'REQUIRE_FACE' | 'INVALID_KEY';
     sessionToken?: string;
     requestId?: string;
   }> {
@@ -222,6 +228,11 @@ export class DashboardAuthService {
           `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>`
       );
       return { ok: false, status: 'INVALID_KEY' };
+    }
+
+    const faceRequired = await webauthnService.isFaceRequiredOnLogin();
+    if (faceRequired && (await webauthnService.hasPasskeys())) {
+      return { ok: true, status: 'REQUIRE_FACE' };
     }
 
     const twoFa = await this.isTwoFactorEnabled();
@@ -291,6 +302,28 @@ export class DashboardAuthService {
       req.status = 'DENIED';
     }
     return true;
+  }
+
+  async completeFaceLogin(
+    meta: { ip: string; userAgent: string },
+    deviceName: string,
+    botApi?: Api
+  ): Promise<string> {
+    await this.getDashboardSecret();
+    const sessionToken = this.createSession(meta.ip, meta.userAgent);
+    const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const timeStr = this.formatIctTime();
+
+    await this.notifyAdmins(
+      botApi,
+      `😊 <b>[WEB DASHBOARD FACE ID LOGIN]</b>\n\n` +
+        `✅ បានស្កេនមុខ (Face Scan / Passkey) ចូល Dashboard ជោគជ័យ!\n` +
+        `📱 <b>ឧបករណ៍៖</b> <code>${escape(deviceName)}</code>\n` +
+        `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
+        `🕒 <b>ពេលវេលា:</b> <code>${timeStr}</code>`
+    );
+
+    return sessionToken;
   }
 }
 

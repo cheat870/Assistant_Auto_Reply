@@ -12,6 +12,7 @@ import { channelArchiveService } from '../../services/channelArchive.service.js'
 import { dailyReportService } from '../../services/dailyReport.service.js';
 import { dashboardAuthService } from '../../services/dashboardAuth.service.js';
 import { linkScannerService } from '../../services/linkScanner.service.js';
+import { webauthnService } from '../../services/webauthn.service.js';
 import type { BotContext } from '../../types/index.js';
 import { getAdminPanelKeyboard } from '../keyboards/admin.keyboard.js';
 
@@ -521,6 +522,54 @@ export async function handle2FACommand(ctx: BotContext): Promise<void> {
     `🔐 <b>ស្ថានភាព Web Dashboard 2FA Approval៖</b> ${enabled ? '✅ កំពុងបើក (ON)' : '⚪ កំពុងបិទ (OFF)'}\n\n` +
     `• <code>/2fa on</code> — បើកការអនុញ្ញាតតាម Telegram មុនចូល Dashboard\n` +
     `• <code>/2fa off</code> — បិទ 2FA`,
+    { parse_mode: 'HTML' }
+  );
+}
+
+/**
+ * Command /face [on|off]
+ * Views or disables/enables mandatory Face Scan / Passkey requirement on Dashboard login.
+ */
+export async function handleFaceCommand(ctx: BotContext): Promise<void> {
+  const rawText = ctx.message?.text?.trim() || '';
+  const arg = rawText.replace(/^\/face(@\S+)?\s*/i, '').trim().toLowerCase();
+
+  if (arg === 'off' || arg === 'false') {
+    await webauthnService.setFaceRequiredOnLogin(false);
+    await ctx.reply(
+      `🔓 <b>បានបិទការតម្រូវ Scan Face ពេល Login Dashboard ហើយ!</b>\n\n` +
+      `ឥឡូវនេះលោកអ្នកអាចចូលដោយប្រើ Secret Key (ឬ 2FA) បានជាធម្មតា។`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  if (arg === 'on' || arg === 'true') {
+    if (!(await webauthnService.hasPasskeys())) {
+      await ctx.reply(
+        `⚠️ <b>មិនទាន់មានឧបករណ៍ Face ID / Passkey ចុះឈ្មោះនៅឡើយទេ!</b>\n\n` +
+        `សូមចូល Web Dashboard → ចុច <b>«🪪 ចុះឈ្មោះ Face»</b> ជាមុនសិន។`,
+        { parse_mode: 'HTML' }
+      );
+      return;
+    }
+    await webauthnService.setFaceRequiredOnLogin(true);
+    await ctx.reply(
+      `😊 <b>បានបើកការតម្រូវ Scan Face (Face ID / Hello) ពេល Login Dashboard រួចរាល់!</b>`,
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+
+  const [faceReq, passkeys] = await Promise.all([
+    webauthnService.isFaceRequiredOnLogin(),
+    webauthnService.listPasskeys(),
+  ]);
+  await ctx.reply(
+    `😊 <b>ស្ថានភាព Face Scan Login៖</b> ${faceReq ? '✅ កំពុងបើក (ON)' : '⚪ កំពុងបិទ (OFF)'}\n` +
+    `📱 <b>ឧបករណ៍បានចុះឈ្មោះ៖</b> ${passkeys.length} ឧបករណ៍\n\n` +
+    `• <code>/face on</code> — បើកការតម្រូវ Scan Face\n` +
+    `• <code>/face off</code> — បិទ (ប្រើសម្រាប់ករណីប្តូរទូរស័ព្ទថ្មី)`,
     { parse_mode: 'HTML' }
   );
 }
