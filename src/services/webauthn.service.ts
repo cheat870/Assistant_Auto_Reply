@@ -22,6 +22,8 @@ export class WebAuthnService {
   async isFaceRequiredOnLogin(): Promise<boolean> {
     try {
       const val = await botSettingRepository.getSetting('DASHBOARD_FACE_REQUIRED');
+      // Default to true when unset so Camera Face Scan is active across all devices unless disabled via /face off
+      if (val === null) return true;
       return val === 'true' || val === '1';
     } catch {
       return false;

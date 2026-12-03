@@ -294,11 +294,16 @@
       <p style="color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.5rem;">សូមបញ្ចូល Secret Key ដើម្បីចូលដំណើរការ Dashboard</p>
       <input type="password" id="authKeyInput" placeholder="Enter Secret Key..." onkeydown="if(event.key==='Enter') attemptLogin()" style="width: 100%; margin-bottom: 1rem;">
       <button class="btn" id="btnLoginSubmit" style="width: 100%;" onclick="attemptLogin()">ចូលដំណើរការ (Login)</button>
-      <button class="btn hidden" id="btnFaceLogin" style="width: 100%; margin-top: 0.75rem; background: linear-gradient(135deg, #059669, #10b981);" onclick="attemptFaceLogin()">😊 ស្កេនមុខដើម្បីចូល (Face Scan / Passkey)</button>
-      <div id="faceCamBox" class="hidden" style="margin-top: 1rem; text-align: center;">
-        <video id="faceCamVideo" autoplay playsinline muted style="width: 140px; height: 140px; object-fit: cover; border-radius: 50%; border: 3px solid #10b981; box-shadow: 0 0 20px rgba(16,185,129,0.4); transform: scaleX(-1);"></video>
+      <button class="btn" id="btnCameraFaceLogin" style="width: 100%; margin-top: 0.75rem; background: linear-gradient(135deg, #059669, #10b981);" onclick="attemptCameraFaceLogin()">📸 ស្កេនមុខបើកកាមេរ៉ា (Open Camera Scan)</button>
+      <button class="btn hidden" id="btnFaceLogin" style="width: 100%; margin-top: 0.5rem; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); font-size: 0.84rem;" onclick="attemptFaceLogin()">🔑 ប្រើ Passkey / Windows Hello</button>
+      <div id="faceCamBox" class="hidden" style="margin-top: 1rem; text-align: center; padding: 0.85rem; border-radius: 12px; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.3);">
+        <video id="faceCamVideo" autoplay playsinline webkit-playsinline muted style="width: 175px; height: 175px; object-fit: cover; border-radius: 50%; border: 3px solid #10b981; box-shadow: 0 0 24px rgba(16,185,129,0.45); transform: scaleX(-1); background: #0f172a;"></video>
         <canvas id="faceCamCanvas" class="hidden"></canvas>
-        <div style="font-size: 0.78rem; color: #34d399; margin-top: 0.4rem;">📸 កំពុងថតរូបមុខផ្ទៀងផ្ទាត់ផ្ញើទៅ Telegram...</div>
+        <div id="faceCamStatus" style="font-size: 0.8rem; color: #34d399; margin-top: 0.5rem;">📸 កំពុងបើកកាមេរ៉ាស្កេនមុខ...</div>
+        <div style="display: flex; gap: 0.5rem; justify-content: center; margin-top: 0.6rem;">
+          <button type="button" class="btn" id="btnCaptureFaceNow" style="padding: 0.4rem 0.85rem; font-size: 0.78rem; background: #10b981;">📸 ថត & ផ្ញើឥឡូវ</button>
+          <button type="button" class="btn" id="btnCancelFaceCam" style="padding: 0.4rem 0.85rem; font-size: 0.78rem; background: rgba(239,68,68,0.22); border: 1px solid rgba(239,68,68,0.4);">✖️ បោះបង់</button>
+        </div>
       </div>
       <div id="loginFaceBox" class="hidden" style="margin-top: 1rem; padding: 0.85rem; border-radius: 10px; background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.35); font-size: 0.84rem; color: #6ee7b7;">
         😊 <b>សូមស្កេនមុខរបស់អ្នក (Face ID / Camera)</b> ដើម្បីបញ្ជាក់អត្តសញ្ញាណ!
@@ -831,29 +836,88 @@
       } catch (e) {}
     }
 
+    async function openFrontCameraStream() {
+      const candidates = [
+        { video: { facingMode: { ideal: 'user' }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: { facingMode: 'user' }, audio: false },
+        { video: true, audio: false },
+      ];
+      let lastErr = null;
+      for (const constraints of candidates) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr || new Error('Camera unavailable');
+    }
+
     async function captureFaceSnapshot(required = false) {
+      if (!window.isSecureContext) {
+        if (required) throw new Error('ការបើកកាមេរ៉ាត្រូវការ HTTPS (សូមបើកតាម https://...)');
+        return null;
+      }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        if (required) throw new Error('Browser នេះមិនគាំទ្រការបើកកាមេរ៉ា (Camera API) ទេ!');
+        if (required) throw new Error('Browser លើឧបករណ៍នេះមិនគាំទ្រការបើកកាមេរ៉ាទេ!');
         return null;
       }
       const camBox = document.getElementById('faceCamBox');
+      const camStatus = document.getElementById('faceCamStatus');
       const video = document.getElementById('faceCamVideo');
       const canvas = document.getElementById('faceCamCanvas');
+      const btnCapture = document.getElementById('btnCaptureFaceNow');
+      const btnCancel = document.getElementById('btnCancelFaceCam');
       let stream = null;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false,
-        });
         if (camBox) camBox.classList.remove('hidden');
+        if (camStatus) camStatus.innerText = '📸 កំពុងស្នើសុំបើកកាមេរ៉ាមុខ...';
+        stream = await openFrontCameraStream();
+        video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
+        video.setAttribute('autoplay', '');
+        video.muted = true;
         video.srcObject = stream;
         await new Promise(resolve => {
           if (video.readyState >= 2) return resolve();
           video.onloadedmetadata = () => resolve();
+          setTimeout(resolve, 1200);
         });
         await video.play().catch(() => {});
-        // Allow camera auto-exposure to settle cleanly (~650ms)
-        await new Promise(r => setTimeout(r, 650));
+
+        // Ensure mobile browsers produce non-zero video frames before snapshotting
+        const startWait = Date.now();
+        while ((video.videoWidth === 0 || video.videoHeight === 0) && Date.now() - startWait < 2500) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+
+        if (camStatus) camStatus.innerText = '😊 សូមមើលចំកាមេរ៉ា... កំពុងស្កេនមុខ';
+        await new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          };
+          const abort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error('USER_CANCELLED_CAMERA'));
+          };
+          const timer = setTimeout(finish, 1300);
+          const cleanup = () => {
+            clearTimeout(timer);
+            if (btnCapture) btnCapture.removeEventListener('click', finish);
+            if (btnCancel) btnCancel.removeEventListener('click', abort);
+          };
+          if (btnCapture) btnCapture.addEventListener('click', finish, { once: true });
+          if (btnCancel) btnCancel.addEventListener('click', abort, { once: true });
+        });
 
         const w = video.videoWidth || 640;
         const h = video.videoHeight || 480;
@@ -865,7 +929,19 @@
         return canvas.toDataURL('image/jpeg', 0.85);
       } catch (err) {
         if (required) {
-          throw new Error('សូមចុច Allow Camera ដើម្បីស្កេន និងថតរូបមុខផ្ញើទៅ Telegram!');
+          if (err?.message === 'USER_CANCELLED_CAMERA') {
+            throw new Error('ការស្កេនមុខតាមកាមេរ៉ាត្រូវបានបោះបង់');
+          }
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+            throw new Error('សូមចុច Allow (អនុញ្ញាត) ការប្រើប្រាស់កាមេរ៉ាដើម្បីស្កេនមុខ!');
+          }
+          if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+            throw new Error('រកមិនឃើញកាមេរ៉ានៅលើឧបករណ៍នេះទេ!');
+          }
+          if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
+            throw new Error('កាមេរ៉ាកំពុងជាប់ប្រើដោយកម្មវិធីផ្សេងទៀត!');
+          }
+          throw new Error(err?.message || 'មិនអាចបើកកាមេរ៉ាដើម្បីស្កេនមុខបានទេ!');
         }
         return null;
       } finally {
@@ -875,22 +951,125 @@
       }
     }
 
+    function startLogin2faPolling(requestId, secretForStorage) {
+      const errEl = document.getElementById('loginError');
+      const twoFaBox = document.getElementById('login2faBox');
+      const btn = document.getElementById('btnLoginSubmit');
+      const camBtn = document.getElementById('btnCameraFaceLogin');
+      twoFaBox.classList.remove('hidden');
+      if (loginPollTimer) clearInterval(loginPollTimer);
+      loginPollTimer = setInterval(async () => {
+        try {
+          const stRes = await fetch('/api/dashboard/auth/status?id=' + encodeURIComponent(requestId));
+          const st = await stRes.json();
+          if (st.status === 'APPROVED' && st.sessionToken) {
+            clearInterval(loginPollTimer);
+            sessionToken = st.sessionToken;
+            if (secretForStorage) {
+              authToken = secretForStorage;
+              localStorage.setItem('socheat_dashboard_token', authToken);
+            }
+            localStorage.setItem('socheat_dashboard_session', sessionToken);
+            twoFaBox.classList.add('hidden');
+            document.getElementById('loginOverlay').classList.add('hidden');
+            if (btn) btn.disabled = false;
+            if (camBtn) camBtn.disabled = false;
+            loadAllData();
+            if (liveAutoEnabled) startLivePolling();
+          } else if (st.status === 'DENIED' || st.status === 'EXPIRED') {
+            clearInterval(loginPollTimer);
+            twoFaBox.classList.add('hidden');
+            errEl.innerText = st.status === 'DENIED' ? '❌ ការចូលត្រូវបានបដិសេធតាម Telegram!' : '⏰ សំណើផុតកំណត់ សូមសាកម្តងទៀត!';
+            errEl.classList.remove('hidden');
+            if (btn) btn.disabled = false;
+            if (camBtn) camBtn.disabled = false;
+          }
+        } catch (e) {}
+      }, 2000);
+    }
+
+    async function attemptCameraFaceLogin() {
+      const input = document.getElementById('authKeyInput').value.trim();
+      const errEl = document.getElementById('loginError');
+      const twoFaBox = document.getElementById('login2faBox');
+      const faceBox = document.getElementById('loginFaceBox');
+      const camBtn = document.getElementById('btnCameraFaceLogin');
+      const btn = document.getElementById('btnLoginSubmit');
+
+      errEl.classList.add('hidden');
+      twoFaBox.classList.add('hidden');
+      if (faceBox) faceBox.classList.remove('hidden');
+      if (camBtn) camBtn.disabled = true;
+      if (btn) btn.disabled = true;
+
+      try {
+        const faceImageBase64 = await captureFaceSnapshot(true);
+        const endpoint = input ? '/api/dashboard/auth/login' : '/api/dashboard/auth/face-camera';
+        const payload = input ? { key: input, faceImageBase64 } : { faceImageBase64 };
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (faceBox) faceBox.classList.add('hidden');
+
+        if (!res.ok || !data.ok) {
+          errEl.innerText = data.error || 'ការស្កេនមុខមិនជោគជ័យ!';
+          errEl.classList.remove('hidden');
+          if (camBtn) camBtn.disabled = false;
+          if (btn) btn.disabled = false;
+          return;
+        }
+
+        if (data.status === 'APPROVED' && data.sessionToken) {
+          sessionToken = data.sessionToken;
+          if (input) {
+            authToken = input;
+            localStorage.setItem('socheat_dashboard_token', authToken);
+          }
+          localStorage.setItem('socheat_dashboard_session', sessionToken);
+          document.getElementById('loginOverlay').classList.add('hidden');
+          if (camBtn) camBtn.disabled = false;
+          if (btn) btn.disabled = false;
+          loadAllData();
+          if (liveAutoEnabled) startLivePolling();
+          return;
+        }
+
+        if (data.status === 'PENDING_2FA' && data.requestId) {
+          startLogin2faPolling(data.requestId, input);
+        }
+      } catch (e) {
+        if (faceBox) faceBox.classList.add('hidden');
+        errEl.innerText = '❌ ' + (e?.message || 'មិនអាចបើកកាមេរ៉ាស្កេនមុខបានទេ!');
+        errEl.classList.remove('hidden');
+        if (camBtn) camBtn.disabled = false;
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function attemptLogin() {
       const input = document.getElementById('authKeyInput').value.trim();
       const errEl = document.getElementById('loginError');
       const twoFaBox = document.getElementById('login2faBox');
       const faceBox = document.getElementById('loginFaceBox');
       const btn = document.getElementById('btnLoginSubmit');
-      if (!input) return;
+      const camBtn = document.getElementById('btnCameraFaceLogin');
+      if (!input) {
+        await attemptCameraFaceLogin();
+        return;
+      }
 
       errEl.classList.add('hidden');
       twoFaBox.classList.add('hidden');
       if (faceBox) faceBox.classList.add('hidden');
       btn.disabled = true;
+      if (camBtn) camBtn.disabled = true;
 
       try {
         let faceImageBase64 = null;
-        if (loginRequireFace && !loginHasPasskeys) {
+        if (loginRequireFace) {
           if (faceBox) faceBox.classList.remove('hidden');
           faceImageBase64 = await captureFaceSnapshot(true);
         }
@@ -907,6 +1086,7 @@
           errEl.innerText = data.error || 'លេខសម្ងាត់មិនត្រឹមត្រូវទេ!';
           errEl.classList.remove('hidden');
           btn.disabled = false;
+          if (camBtn) camBtn.disabled = false;
           return;
         }
 
@@ -925,6 +1105,7 @@
             errEl.innerText = retryData.error || 'ការផ្ទៀងផ្ទាត់មិនជោគជ័យ!';
             errEl.classList.remove('hidden');
             btn.disabled = false;
+            if (camBtn) camBtn.disabled = false;
             return;
           }
           Object.assign(data, retryData);
@@ -935,6 +1116,7 @@
         if (data.status === 'REQUIRE_FACE') {
           authToken = input;
           btn.disabled = false;
+          if (camBtn) camBtn.disabled = false;
           await attemptFaceLogin();
           return;
         }
@@ -946,44 +1128,21 @@
           localStorage.setItem('socheat_dashboard_token', authToken);
           document.getElementById('loginOverlay').classList.add('hidden');
           btn.disabled = false;
+          if (camBtn) camBtn.disabled = false;
           loadAllData();
           if (liveAutoEnabled) startLivePolling();
           return;
         }
 
         if (data.status === 'PENDING_2FA' && data.requestId) {
-          twoFaBox.classList.remove('hidden');
-          if (loginPollTimer) clearInterval(loginPollTimer);
-          loginPollTimer = setInterval(async () => {
-            try {
-              const stRes = await fetch('/api/dashboard/auth/status?id=' + encodeURIComponent(data.requestId));
-              const st = await stRes.json();
-              if (st.status === 'APPROVED' && st.sessionToken) {
-                clearInterval(loginPollTimer);
-                sessionToken = st.sessionToken;
-                authToken = input;
-                localStorage.setItem('socheat_dashboard_session', sessionToken);
-                localStorage.setItem('socheat_dashboard_token', authToken);
-                twoFaBox.classList.add('hidden');
-                document.getElementById('loginOverlay').classList.add('hidden');
-                btn.disabled = false;
-                loadAllData();
-                if (liveAutoEnabled) startLivePolling();
-              } else if (st.status === 'DENIED' || st.status === 'EXPIRED') {
-                clearInterval(loginPollTimer);
-                twoFaBox.classList.add('hidden');
-                errEl.innerText = st.status === 'DENIED' ? '❌ ការចូលត្រូវបានបដិសេធតាម Telegram!' : '⏰ សំណើ 2FA ផុតកំណត់ សូមសាកម្តងទៀត!';
-                errEl.classList.remove('hidden');
-                btn.disabled = false;
-              }
-            } catch (e) {}
-          }, 2000);
+          startLogin2faPolling(data.requestId, input);
         }
       } catch (e) {
         if (faceBox) faceBox.classList.add('hidden');
         errEl.innerText = e?.message || '❌ មិនអាចតភ្ជាប់ទៅកាន់ Server';
         errEl.classList.remove('hidden');
         btn.disabled = false;
+        if (camBtn) camBtn.disabled = false;
       }
     }
 

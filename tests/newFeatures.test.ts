@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/database/prisma.js';
+import { botSettingRepository } from '../src/database/repositories/botSetting.repository.js';
 import { domainRuleRepository } from '../src/database/repositories/domainRule.repository.js';
 import { aiService } from '../src/services/ai.service.js';
 import { DashboardAuthService } from '../src/services/dashboardAuth.service.js';
@@ -283,6 +284,48 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
 
       faceReqSpy.mockRestore();
       passkeySpy.mockRestore();
+    });
+
+    it('should support cross-device camera face request approval via Telegram photo', async () => {
+      const auth = new DashboardAuthService();
+      vi.spyOn(auth, 'getDashboardSecret').mockResolvedValue('secret123');
+      const getSettingSpy = vi.spyOn(botSettingRepository, 'getSetting');
+
+      getSettingSpy.mockResolvedValueOnce(null);
+      expect(await webauthnService.isFaceRequiredOnLogin()).toBe(true);
+
+      getSettingSpy.mockResolvedValueOnce('false');
+      expect(await webauthnService.isFaceRequiredOnLogin()).toBe(false);
+      getSettingSpy.mockRestore();
+
+      const faceReqSpy = vi.spyOn(webauthnService, 'isFaceRequiredOnLogin').mockResolvedValue(true);
+      const passkeySpy = vi.spyOn(webauthnService, 'hasPasskeys').mockResolvedValue(true);
+      const crossDeviceCam = await auth.initiateLogin('secret123', { ip: '9.9.9.9', userAgent: 'iPhone Safari' });
+      expect(crossDeviceCam.status).toBe('REQUIRE_CAMERA_FACE');
+      faceReqSpy.mockRestore();
+      passkeySpy.mockRestore();
+
+      await expect(auth.initiateCameraFaceRequest({ ip: '9.9.9.9', userAgent: 'Android Chrome' })).rejects.toThrow();
+
+      const sendPhoto = vi.fn().mockResolvedValue({});
+      const mockBotApi = { sendPhoto, sendMessage: vi.fn() } as any;
+      const validJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600, 0xcc)]);
+      const faceDataUrl = `data:image/jpeg;base64,${validJpeg.toString('base64')}`;
+
+      const reqRes = await auth.initiateCameraFaceRequest(
+        { ip: '9.9.9.9', userAgent: 'Android Chrome' },
+        mockBotApi,
+        faceDataUrl
+      );
+      expect(reqRes.ok).toBe(true);
+      expect(reqRes.status).toBe('PENDING_2FA');
+      expect(reqRes.requestId).toBeTruthy();
+      expect(sendPhoto).toHaveBeenCalledTimes(1);
+
+      expect(auth.resolvePending2FA(reqRes.requestId, true)).toBe(true);
+      const st = auth.checkPending2FA(reqRes.requestId);
+      expect(st.status).toBe('APPROVED');
+      expect(auth.isSessionValid(st.sessionToken)).toBe(true);
     });
   });
 });

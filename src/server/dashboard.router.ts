@@ -174,6 +174,22 @@ export async function handleDashboardRoute(
     return true;
   }
 
+  // POST /api/dashboard/auth/face-camera (Public: Camera Face Scan login approval via Telegram Photo)
+  if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/face-camera') {
+    try {
+      const body = await parseJsonBody(req);
+      const faceImageBase64 = typeof body.faceImageBase64 === 'string' ? body.faceImageBase64 : undefined;
+      const meta = dashboardAuthService.extractRequestMeta(req);
+      const result = await dashboardAuthService.initiateCameraFaceRequest(meta, botApi, faceImageBase64);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    } catch (err: any) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message || 'Camera face scan failed' }));
+    }
+    return true;
+  }
+
   // POST /api/dashboard/auth/webauthn/login-verify
   if (req.method === 'POST' && url.pathname === '/api/dashboard/auth/webauthn/login-verify') {
     try {

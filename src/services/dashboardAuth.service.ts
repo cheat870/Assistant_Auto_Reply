@@ -268,13 +268,8 @@ export class DashboardAuthService {
     }
 
     const faceRequired = await webauthnService.isFaceRequiredOnLogin();
-    if (faceRequired) {
-      if (await webauthnService.hasPasskeys()) {
-        return { ok: true, status: 'REQUIRE_FACE' };
-      }
-      if (!facePhotoBuf) {
-        return { ok: true, status: 'REQUIRE_CAMERA_FACE' };
-      }
+    if (faceRequired && !facePhotoBuf) {
+      return { ok: true, status: 'REQUIRE_CAMERA_FACE' };
     }
 
     const twoFa = await this.isTwoFactorEnabled();
@@ -347,6 +342,53 @@ export class DashboardAuthService {
       req.status = 'DENIED';
     }
     return true;
+  }
+
+  async initiateCameraFaceRequest(
+    meta: { ip: string; userAgent: string },
+    botApi?: Api,
+    faceImageBase64?: string
+  ): Promise<{ ok: boolean; status: 'PENDING_2FA'; requestId: string }> {
+    await this.getDashboardSecret();
+    const facePhotoBuf = this.parseFaceImageBuffer(faceImageBase64);
+    if (!facePhotoBuf) {
+      throw new Error('សូមបើកកាមេរ៉ា និងថតរូបមុខឱ្យបានច្បាស់ជាមុនសិន!');
+    }
+
+    // Prune expired requests and prevent pending spam
+    const now = Date.now();
+    for (const [id, item] of this.pendingRequests.entries()) {
+      if (now > item.expiresAt) this.pendingRequests.delete(id);
+    }
+
+    const requestId = crypto.randomBytes(10).toString('hex');
+    this.pendingRequests.set(requestId, {
+      id: requestId,
+      status: 'PENDING',
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      expiresAt: now + PENDING_2FA_TTL_MS,
+    });
+
+    const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const timeStr = this.formatIctTime();
+    const keyboard = new InlineKeyboard()
+      .text('✅ អនុញ្ញាតឱ្យចូល', `dashauth:approve:${requestId}`)
+      .text('❌ បដិសេធ', `dashauth:deny:${requestId}`);
+
+    await this.notifyAdmins(
+      botApi,
+      `📸 <b>[សំណើសុំចូលដោយ CAMERA FACE SCAN]</b>\n\n` +
+        `មានអ្នកស្កេនមុខតាមកាមេរ៉ាដើម្បីចូល Web Dashboard៖\n` +
+        `🌐 <b>IP Address:</b> <code>${escape(meta.ip)}</code>\n` +
+        `💻 <b>Device/Browser:</b> <code>${escape(meta.userAgent)}</code>\n` +
+        `🕒 <b>ម៉ោង:</b> <code>${timeStr}</code>\n\n` +
+        `<i>សូមពិនិត្យរូបមុខខាងលើ រួចចុចប៊ូតុងអនុញ្ញាត (ផុតកំណត់ក្នុង ២ នាទី)៖</i>`,
+      keyboard,
+      facePhotoBuf
+    );
+
+    return { ok: true, status: 'PENDING_2FA', requestId };
   }
 
   async completeFaceLogin(
