@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { resolveBotTransport } from '../src/config/env.js';
 import { prisma } from '../src/database/prisma.js';
 import { botSettingRepository } from '../src/database/repositories/botSetting.repository.js';
 import { domainRuleRepository } from '../src/database/repositories/domainRule.repository.js';
@@ -399,6 +400,25 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(sendPhoto).toHaveBeenCalledTimes(2);
 
       mismatchSpy.mockRestore();
+    });
+
+    it('should automatically select webhook transport on Render even when BOT_MODE defaults to polling', () => {
+      const renderRes = resolveBotTransport({
+        BOT_TOKEN: 'dummy-token',
+        BOT_MODE: 'polling',
+        RENDER: 'true',
+        RENDER_EXTERNAL_URL: 'https://assistant-auto-reply.onrender.com',
+      } as any);
+      expect(renderRes.mode).toBe('webhook');
+      expect(renderRes.webhookUrl).toBe('https://assistant-auto-reply.onrender.com/telegram/webhook');
+      expect(renderRes.webhookSecret).toBeTruthy();
+
+      const localRes = resolveBotTransport({
+        BOT_TOKEN: 'dummy-token',
+        BOT_MODE: 'polling',
+      } as any);
+      expect(localRes.mode).toBe('polling');
+      expect(localRes.webhookUrl).toBeUndefined();
     });
   });
 });

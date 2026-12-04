@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import dotenv from 'dotenv';
 
@@ -21,6 +22,9 @@ const envSchema = z.object({
   BOT_MODE: z.enum(['polling', 'webhook']).default('polling'),
   WEBHOOK_URL: z.string().optional(),
   WEBHOOK_SECRET: z.string().optional(),
+  RENDER: z.string().optional(),
+  RENDER_EXTERNAL_URL: z.string().optional(),
+  FORCE_POLLING: z.string().optional(),
   PORT: z.coerce.number().default(3000),
 
   MAX_FILE_SIZE_MB: z.coerce.number().default(50),
@@ -110,6 +114,36 @@ const envSchema = z.object({
 });
 
 export type Env = z.infer<typeof envSchema>;
+
+export function resolveBotTransport(currentEnv: Env): {
+  mode: 'webhook' | 'polling';
+  webhookUrl?: string;
+  webhookSecret?: string;
+} {
+  const forcePolling = currentEnv.FORCE_POLLING?.toLowerCase() === 'true';
+  const rawWebhookBase =
+    currentEnv.WEBHOOK_URL?.trim() ||
+    currentEnv.RENDER_EXTERNAL_URL?.trim() ||
+    (currentEnv.RENDER === 'true' ? 'https://assistant-auto-reply.onrender.com' : undefined);
+
+  if (!forcePolling && (currentEnv.BOT_MODE === 'webhook' || Boolean(rawWebhookBase)) && rawWebhookBase) {
+    let target = rawWebhookBase.replace(/\/+$/, '');
+    if (!target.endsWith('/telegram/webhook')) {
+      target = `${target}/telegram/webhook`;
+    }
+    const secret =
+      currentEnv.WEBHOOK_SECRET?.trim() ||
+      crypto.createHmac('sha256', currentEnv.BOT_TOKEN).update('tg-webhook-secret-v1').digest('hex').slice(0, 32);
+
+    return {
+      mode: 'webhook',
+      webhookUrl: target,
+      webhookSecret: secret,
+    };
+  }
+
+  return { mode: 'polling' };
+}
 
 let parsedEnv: Env;
 

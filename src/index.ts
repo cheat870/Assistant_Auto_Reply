@@ -1,9 +1,9 @@
-import { run } from '@grammyjs/runner';
+import { run, type RunnerHandle } from '@grammyjs/runner';
 import { createBot } from './bot/bot.js';
-import { getEnv } from './config/env.js';
+import { getEnv, resolveBotTransport } from './config/env.js';
 import { prisma } from './database/prisma.js';
 import { blockedExtensionRepository } from './database/repositories/blockedExtension.repository.js';
-import { createHttpServer } from './server/health.js';
+import { createHttpServer, type BotRuntimeStatus } from './server/health.js';
 import { dailyReportService } from './services/dailyReport.service.js';
 import { rateLimitService } from './services/rateLimit.service.js';
 import { systemMaintenanceService } from './services/systemMaintenance.service.js';
@@ -11,12 +11,30 @@ import { auditLogger, logger } from './utils/logger.js';
 
 async function bootstrap() {
   const env = getEnv();
+  const transport = resolveBotTransport(env);
   logger.info(
-    { mode: env.BOT_MODE, nodeEnv: env.NODE_ENV },
+    { mode: transport.mode, configuredMode: env.BOT_MODE, nodeEnv: env.NODE_ENV },
     '🚀 Initializing Telegram Security Bot...'
   );
 
-  // 1. Seed default blocked extensions & settings in database (Silent Mode / No Auto-Reply by default)
+  // 1. Initialize Bot instance & start HTTP Server immediately so /health & /telegram/webhook bind fast
+  const bot = createBot();
+  let isShuttingDown = false;
+  let runner: RunnerHandle | null = null;
+  let botRunning = false;
+
+  const getBotStatus = (): BotRuntimeStatus => ({
+    mode: transport.mode,
+    running: botRunning,
+    webhookUrl: transport.webhookUrl,
+  });
+
+  const server = createHttpServer(bot, getBotStatus);
+  server.listen(env.PORT, () => {
+    logger.info(`🌐 Health server listening on port ${env.PORT} (/health, /ready)`);
+  });
+
+  // 2. Seed default blocked extensions & settings in database (Silent Mode / No Auto-Reply by default)
   try {
     await blockedExtensionRepository.seedDefaultsIfEmpty();
     const busyMsg = 'សូមរង់ចាំការឆ្លើយតបពី SOCHEAT បន្តិច ពេលនេះគាត់កំពុងជាប់រវល់។';
@@ -41,22 +59,11 @@ async function bootstrap() {
     logger.warn({ err }, 'Could not seed defaults (database may not be connected yet)');
   }
 
-  // 2. Initialize Bot instance
-  const bot = createBot();
-
-  // 3. Start Health & Webhook HTTP Server
-  const server = createHttpServer(bot);
-  server.listen(env.PORT, () => {
-    logger.info(`🌐 Health server listening on port ${env.PORT} (/health, /ready)`);
-  });
-
-  // 3.5. Start Daily 8:00 PM Summary Digest Scheduler & Smart Reminder / Maintenance Scheduler
+  // 3. Start Daily 8:00 PM Summary Digest Scheduler & Smart Reminder / Maintenance Scheduler
   dailyReportService.startDailyScheduler(bot.api);
   systemMaintenanceService.startMaintenanceScheduler(bot.api);
 
-  // 4. Start Telegram Bot according to BOT_MODE
-  let runner: { stop: () => Promise<void> } | null = null;
-
+  // 4. Start Telegram Bot according to resolved transport (webhook on Render/production, polling locally)
   const allowedUpdates = [
     'message',
     'edited_message',
@@ -67,37 +74,73 @@ async function bootstrap() {
     'deleted_business_messages',
   ] as const;
 
-  if (env.BOT_MODE === 'webhook') {
-    if (!env.WEBHOOK_URL) {
-      throw new Error('WEBHOOK_URL is required when BOT_MODE=webhook');
-    }
-    let targetWebhookUrl = env.WEBHOOK_URL.trim().replace(/\/+$/, '');
-    if (!targetWebhookUrl.endsWith('/telegram/webhook')) {
-      targetWebhookUrl = `${targetWebhookUrl}/telegram/webhook`;
-    }
-    await bot.init().catch(err => logger.warn({ err }, 'bot.init warning'));
-    await bot.api.setWebhook(targetWebhookUrl, {
-      secret_token: env.WEBHOOK_SECRET,
-      allowed_updates: [...allowedUpdates],
-    });
-    auditLogger.botStarted('webhook', env.PORT);
-    logger.info(`Webhook registered at: ${targetWebhookUrl}`);
-  } else {
-    // Delete webhook if previously set to enable polling cleanly
-    await bot.api.deleteWebhook({ drop_pending_updates: false }).catch(() => {});
-    runner = run(bot, {
-      runner: {
-        fetch: {
-          allowed_updates: [...allowedUpdates],
+  const startPollingLoop = async () => {
+    if (isShuttingDown) return;
+    try {
+      await bot.api.deleteWebhook({ drop_pending_updates: false }).catch(() => {});
+      runner = run(bot, {
+        runner: {
+          fetch: {
+            allowed_updates: [...allowedUpdates],
+          },
         },
-      },
-    });
-    auditLogger.botStarted('polling', env.PORT);
-    logger.info('🤖 Bot is running via long-polling with concurrent runner (Secretary/Business enabled)');
+      });
+      botRunning = true;
+      auditLogger.botStarted('polling', env.PORT);
+      logger.info('🤖 Bot is running via long-polling with concurrent runner (Secretary/Business enabled)');
+
+      const runnerTask = runner.task();
+      if (runnerTask) {
+        runnerTask
+          .then(() => {
+            if (!isShuttingDown) {
+              botRunning = false;
+              logger.warn('Polling runner stopped unexpectedly. Restarting in 5s...');
+              setTimeout(() => void startPollingLoop(), 5000);
+            }
+          })
+          .catch(err => {
+            botRunning = false;
+            if (!isShuttingDown) {
+              logger.error({ err: err?.message || String(err) }, 'Polling runner error (e.g. 409 deploy overlap). Restarting in 5s...');
+              setTimeout(() => void startPollingLoop(), 5000);
+            }
+          });
+      }
+    } catch (err: any) {
+      botRunning = false;
+      if (!isShuttingDown) {
+        logger.error({ err: err?.message || String(err) }, 'Failed to start polling runner. Retrying in 5s...');
+        setTimeout(() => void startPollingLoop(), 5000);
+      }
+    }
+  };
+
+  if (transport.mode === 'webhook' && transport.webhookUrl) {
+    await bot.init().catch(err => logger.warn({ err }, 'bot.init warning'));
+    const registerWebhook = async () => {
+      try {
+        await bot.api.setWebhook(transport.webhookUrl!, {
+          secret_token: transport.webhookSecret,
+          allowed_updates: [...allowedUpdates],
+        });
+        botRunning = true;
+        auditLogger.botStarted('webhook', env.PORT);
+        logger.info(`Webhook registered at: ${transport.webhookUrl}`);
+      } catch (err: any) {
+        logger.error({ err: err?.message || String(err) }, 'setWebhook failed, retrying in 3s...');
+        setTimeout(() => void registerWebhook(), 3000);
+      }
+    };
+    await registerWebhook();
+  } else {
+    await startPollingLoop();
   }
 
   // 5. Graceful Shutdown Handlers
   const shutdown = async (signal: string) => {
+    isShuttingDown = true;
+    botRunning = false;
     logger.info({ signal }, 'Graceful shutdown initiated...');
 
     try {

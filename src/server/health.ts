@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { webhookCallback, type Bot } from 'grammy';
-import { getEnv } from '../config/env.js';
+import { getEnv, resolveBotTransport } from '../config/env.js';
 import { prisma } from '../database/prisma.js';
 import { rateLimitService } from '../services/rateLimit.service.js';
 import type { BotContext } from '../types/index.js';
@@ -8,9 +8,26 @@ import { logger } from '../utils/logger.js';
 
 import { handleDashboardRoute } from './dashboard.router.js';
 
-export function createHttpServer(bot: Bot<BotContext>): http.Server {
+export interface BotRuntimeStatus {
+  mode: 'webhook' | 'polling';
+  running: boolean;
+  webhookUrl?: string;
+}
+
+export function createHttpServer(
+  bot: Bot<BotContext>,
+  getBotStatus?: () => BotRuntimeStatus
+): http.Server {
   const env = getEnv();
-  const webhookHandler = env.BOT_MODE === 'webhook' ? webhookCallback(bot, 'http') : null;
+  const transport = resolveBotTransport(env);
+  const webhookHandler =
+    transport.mode === 'webhook'
+      ? webhookCallback(bot, 'http', {
+          onTimeout: 'return',
+          timeoutMilliseconds: 25_000,
+          secretToken: transport.webhookSecret,
+        })
+      : null;
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -21,9 +38,9 @@ export function createHttpServer(bot: Bot<BotContext>): http.Server {
       webhookHandler &&
       (url.pathname === '/telegram/webhook' || url.pathname === '/')
     ) {
-      if (env.WEBHOOK_SECRET) {
+      if (transport.webhookSecret) {
         const headerSecret = req.headers['x-telegram-bot-api-secret-token'];
-        if (headerSecret !== env.WEBHOOK_SECRET) {
+        if (headerSecret !== transport.webhookSecret) {
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Invalid secret token' }));
           return;
@@ -71,6 +88,7 @@ export function createHttpServer(bot: Bot<BotContext>): http.Server {
 
       const isReady = dbOk; // PostgreSQL is required for operation
       const statusCode = isReady ? 200 : 503;
+      const botStatus = getBotStatus ? getBotStatus() : { mode: transport.mode, running: true };
 
       res.writeHead(statusCode, { 'Content-Type': 'application/json' });
       res.end(
@@ -78,7 +96,9 @@ export function createHttpServer(bot: Bot<BotContext>): http.Server {
           status: isReady ? 'ready' : 'unhealthy',
           database: dbOk ? 'ok' : 'error',
           redis: redisOk ? 'ok' : 'degraded (in-memory fallback active)',
-          bot: 'ok',
+          bot: botStatus.running ? 'ok' : 'restarting',
+          mode: botStatus.mode,
+          ...(botStatus.webhookUrl ? { webhookUrl: botStatus.webhookUrl } : {}),
         })
       );
       return;

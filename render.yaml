@@ -11,7 +11,9 @@ services:
       - key: NODE_ENV
         value: production
       - key: BOT_MODE
-        value: polling
+        value: webhook
+      - key: WEBHOOK_URL
+        value: https://assistant-auto-reply.onrender.com
       - key: BOT_TOKEN
         sync: false
       - key: ADMIN_IDS
