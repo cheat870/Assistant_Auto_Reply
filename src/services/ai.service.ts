@@ -71,6 +71,7 @@ export class AiService {
   private preferRestTransport = false;
   private unhealthyModels = new Map<string, number>();
   private modelsWithoutZeroThinking = new Set<string>();
+  public lastErrorSummary: string | null = null;
 
   private getClient(): GoogleGenAI | null {
     const env = getEnv();
@@ -352,7 +353,9 @@ export class AiService {
       }
     }
 
-    logger.error({ lastError: lastError?.message || lastError }, 'All Gemini SDK and REST candidate models failed');
+    const errMsg = lastError?.message || String(lastError || 'All Gemini SDK and REST candidate models failed');
+    this.lastErrorSummary = errMsg.slice(0, 300);
+    logger.error({ lastError: this.lastErrorSummary }, 'All Gemini SDK and REST candidate models failed');
     return null;
   }
 

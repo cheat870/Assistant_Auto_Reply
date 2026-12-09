@@ -8,9 +8,22 @@ import { silentAnalyzerService } from '../../services/silentAnalyzer.service.js'
 import type { BotContext } from '../../types/index.js';
 import { auditLogger, logger } from '../../utils/logger.js';
 
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function escapeHtml(text: unknown): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
+
+function sanitizeDiagnosticError(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err || 'Unknown error');
+  return raw
+    .replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot[REDACTED]')
+    .replace(/key=[A-Za-z0-9._-]+/g, 'key=[REDACTED]')
+    .slice(0, 240);
+}
+
+export let lastVoiceHandlerError: string | null = null;
 
 export function formatVoiceDurationKhmer(seconds?: number): string {
   if (!seconds || seconds <= 0) return '';
@@ -339,23 +352,26 @@ export async function handleAudioOrVideoMessage(ctx: BotContext): Promise<void> 
 
       // Transcription returned null -> notify Admin PM instead of staying silent
       if (isAdminPm && ctx.chat && msg?.message_id) {
-        const failText = '⚠️ មិនអាចបំប្លែងសំឡេងបានទេនៅពេលនេះ (AI ឆ្លើយតបយឺត ឬសំឡេងមិនច្បាស់)។ សូមសាកល្បងម្ដងទៀត។';
+        const aiHint = aiService.lastErrorSummary ? `\n<code>${escapeHtml(sanitizeDiagnosticError(aiService.lastErrorSummary))}</code>` : '';
+        const failText = `⚠️ មិនអាចបំប្លែងសំឡេងបានទេនៅពេលនេះ (AI ឆ្លើយតបយឺត ឬសំឡេងមិនច្បាស់)។ សូមសាកល្បងម្ដងទៀត។${aiHint}`;
         if (statusMsgId) {
           await ctx.api
-            .editMessageText(ctx.chat.id, statusMsgId, failText)
+            .editMessageText(ctx.chat.id, statusMsgId, failText, { parse_mode: 'HTML' })
             .catch(() => {});
         } else {
-          await ctx.reply(failText, { reply_to_message_id: msg.message_id }).catch(() => {});
+          await ctx.reply(failText, { reply_to_message_id: msg.message_id, parse_mode: 'HTML' }).catch(() => {});
         }
       }
     } catch (err) {
-      logger.error({ err }, 'Error transcribing voice/audio message');
+      const safeErr = sanitizeDiagnosticError(err);
+      lastVoiceHandlerError = safeErr;
+      logger.error({ err, safeErr }, 'Error transcribing voice/audio message');
       if (isAdminPm && ctx.chat && msg?.message_id) {
-        const errText = '⚠️ មានបញ្ហាក្នុងការបំប្លែងសំឡេង។ សូមសាកល្បងម្ដងទៀត។';
+        const errText = `⚠️ មានបញ្ហាក្នុងការបំប្លែងសំឡេង។ សូមសាកល្បងម្ដងទៀត។\n<code>${escapeHtml(safeErr)}</code>`;
         if (statusMsgId) {
-          await ctx.api.editMessageText(ctx.chat.id, statusMsgId, errText).catch(() => {});
+          await ctx.api.editMessageText(ctx.chat.id, statusMsgId, errText, { parse_mode: 'HTML' }).catch(() => {});
         } else {
-          await ctx.reply(errText, { reply_to_message_id: msg.message_id }).catch(() => {});
+          await ctx.reply(errText, { reply_to_message_id: msg.message_id, parse_mode: 'HTML' }).catch(() => {});
         }
       }
     }

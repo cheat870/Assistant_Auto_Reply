@@ -7,6 +7,8 @@ import type { BotContext } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 
 import { handleDashboardRoute } from './dashboard.router.js';
+import { lastVoiceHandlerError } from '../bot/handlers/file.handler.js';
+import { aiService } from '../services/ai.service.js';
 
 export interface BotRuntimeStatus {
   mode: 'webhook' | 'polling';
@@ -150,6 +152,9 @@ export function createHttpServer(
           geminiKeyPrefix: keyPrefix,
           geminiModel: env.GEMINI_MODEL,
           virusTotalConfigured: vtPresent,
+          nodeVersion: process.version,
+          lastAiError: aiService.lastErrorSummary,
+          lastVoiceHandlerError,
           latencyMs,
           restStatus,
           restData,

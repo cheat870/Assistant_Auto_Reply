@@ -530,7 +530,8 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(editMessageText).toHaveBeenCalledWith(
         1667275809,
         999,
-        expect.stringContaining('មិនអាចបំប្លែងសំឡេងបានទេ')
+        expect.stringContaining('មិនអាចបំប្លែងសំឡេងបានទេ'),
+        { parse_mode: 'HTML' }
       );
 
       globalThis.fetch = origFetch;
