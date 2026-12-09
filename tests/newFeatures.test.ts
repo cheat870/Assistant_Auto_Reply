@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { formatVoiceCardHtml, formatVoiceDurationKhmer } from '../src/bot/handlers/file.handler.js';
 import { resolveBotTransport } from '../src/config/env.js';
 import { prisma } from '../src/database/prisma.js';
 import { botSettingRepository } from '../src/database/repositories/botSetting.repository.js';
@@ -120,6 +121,7 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       const auth = new DashboardAuthService();
       vi.spyOn(auth, 'getDashboardSecret').mockResolvedValue('secret123');
       vi.spyOn(auth, 'isTwoFactorEnabled').mockResolvedValue(false);
+      const faceSpy = vi.spyOn(webauthnService, 'isFaceRequiredOnLogin').mockResolvedValue(false);
 
       const fail = await auth.initiateLogin('wrong', { ip: '1.2.3.4', userAgent: 'Chrome' });
       expect(fail.ok).toBe(false);
@@ -133,12 +135,14 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
 
       auth.revokeSession(success.sessionToken!);
       expect(auth.isSessionValid(success.sessionToken)).toBe(false);
+      faceSpy.mockRestore();
     });
 
     it('should handle 2FA pending approval flow properly', async () => {
       const auth = new DashboardAuthService();
       vi.spyOn(auth, 'getDashboardSecret').mockResolvedValue('secret123');
       vi.spyOn(auth, 'isTwoFactorEnabled').mockResolvedValue(true);
+      const faceSpy = vi.spyOn(webauthnService, 'isFaceRequiredOnLogin').mockResolvedValue(false);
 
       const pending = await auth.initiateLogin('secret123', { ip: '1.2.3.4', userAgent: 'Safari' });
       expect(pending.ok).toBe(true);
@@ -153,6 +157,7 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(done.status).toBe('APPROVED');
       expect(done.sessionToken).toBeTruthy();
       expect(auth.isSessionValid(done.sessionToken)).toBe(true);
+      faceSpy.mockRestore();
     });
 
     it('should register and cryptographically verify ECDSA P-256 WebAuthn Face Scan assertion', async () => {
@@ -419,6 +424,47 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       } as any);
       expect(localRes.mode).toBe('polling');
       expect(localRes.webhookUrl).toBeUndefined();
+    });
+
+    it('should format voice duration and escaped HTML transcription card with translation and action items', () => {
+      expect(formatVoiceDurationKhmer(8)).toBe('8 វិនាទី');
+      expect(formatVoiceDurationKhmer(75)).toBe('1 នាទី 15 វិនាទី');
+      expect(formatVoiceDurationKhmer(0)).toBe('');
+
+      const html = formatVoiceCardHtml({
+        mediaKind: 'voice',
+        senderName: 'NAREAN <シ>',
+        senderHandle: 'ID: 5267843076',
+        forwardSource: 'Telegram Private',
+        durationSeconds: 14,
+        transcription: {
+          transcript: 'Okay, see you at 2 PM <tomorrow>',
+          language: 'English',
+          khmerTranslation: 'អូខេ ជួបគ្នាម៉ោង ២ រសៀលថ្ងៃស្អែក',
+          summaryKhmer: 'អ្នកផ្ញើណាត់ជួបម៉ោង ២ រសៀលស្អែក។',
+          actionItemsKhmer: 'ណាត់ជួបម៉ោង 2:00 PM',
+        },
+      });
+
+      expect(html).toContain('NAREAN &lt;シ&gt;');
+      expect(html).toContain('Okay, see you at 2 PM &lt;tomorrow&gt;');
+      expect(html).toContain('⏱️ <b>រយៈពេល៖</b> 14 វិនាទី');
+      expect(html).toContain('🇰🇭 <b>បកប្រែជាខ្មែរ៖</b>');
+      expect(html).toContain('📌 <b>ចំណុចសំខាន់៖</b>');
+      expect(html).toContain('↪️ <b>ប្រភពដើម៖</b> Telegram Private');
+    });
+
+    it('should parse multilingual Khmer voice transcription JSON with translation and action items', async () => {
+      const spy = vi.spyOn(aiService as any, 'generateWithFallback').mockResolvedValueOnce({
+        text: '```json\n{"transcript":"ស្អែកម៉ោង 2 ជួបគ្នានៅសាលា","language":"ខ្មែរ","khmerTranslation":"","summaryKhmer":"ណាត់ជួបម៉ោង ២ ស្អែកនៅសាលា។","actionItemsKhmer":"ជួបម៉ោង 2 PM"}\n```',
+      });
+      const res = await aiService.transcribeVoiceNote(Buffer.from('dummy-audio'), 'audio/ogg', 9);
+      expect(res).not.toBeNull();
+      expect(res?.transcript).toBe('ស្អែកម៉ោង 2 ជួបគ្នានៅសាលា');
+      expect(res?.language).toBe('ខ្មែរ');
+      expect(res?.khmerTranslation).toBeUndefined();
+      expect(res?.actionItemsKhmer).toBe('ជួបម៉ោង 2 PM');
+      spy.mockRestore();
     });
   });
 });

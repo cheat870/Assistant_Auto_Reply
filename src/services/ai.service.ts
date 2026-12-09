@@ -17,8 +17,10 @@ export interface BankSlipAnalysis {
 
 export interface VoiceTranscription {
   transcript: string;
+  khmerTranslation?: string;
   language: string;
   summaryKhmer: string;
+  actionItemsKhmer?: string;
 }
 
 export interface QrCodeAnalysis {
@@ -76,18 +78,17 @@ export class AiService {
   /**
    * Tries multiple Gemini models with fallback (e.g. gemini-2.0-flash, gemini-2.5-flash, gemini-1.5-flash)
    */
-  private async generateWithFallback(contents: any): Promise<any> {
+  private async generateWithFallback(contents: any, preferredModels?: string[]): Promise<any> {
     const ai = this.getClient();
     if (!ai) return null;
 
     const env = getEnv();
     const candidateModels = [
+      ...(preferredModels || []),
       env.GEMINI_MODEL,
-      'gemini-3.8-flash',
       'gemini-2.5-flash',
-      'gemini-3.8-pro',
       'gemini-2.5-pro',
-      'gemini-3.5-flash-lite',
+      'gemini-2.0-flash',
     ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
 
     let lastError: any = null;
@@ -216,45 +217,69 @@ Output only the reply text formatted cleanly for Telegram.`;
   }
 
   /**
-   * Transcribes a Telegram voice note or audio file to text.
+   * Transcribes a Telegram voice note, video note, or audio file to accurate verbatim text + Khmer translation/summary.
    */
   async transcribeVoiceNote(
     audioBuffer: Buffer,
-    mimeType: string = 'audio/ogg'
+    mimeType: string = 'audio/ogg',
+    durationSeconds?: number
   ): Promise<VoiceTranscription | null> {
     try {
+      const durNote = durationSeconds ? ` (Duration: ${durationSeconds} seconds)` : '';
       const prompt = `
-Please listen to this audio message carefully and:
-1. Transcribe the exact words spoken into text.
-2. Identify the language spoken (Khmer, English, etc.).
-3. Provide a brief 1-2 sentence summary of what the speaker is asking or saying in Khmer.
+You are an expert multilingual & Cambodian Khmer Speech-to-Text AI transcriptionist.
+Listen carefully to the ENTIRE audio track${durNote} from start to finish and transcribe it with high precision.
 
-Respond in JSON format with fields:
+CRITICAL RULES:
+1. "transcript": Transcribe the EXACT words spoken verbatim in the ORIGINAL spoken language(s):
+   - Speakers are frequently Cambodian speaking conversational Khmer (ភាសាខ្មែរ), Phnom Penh casual dialect, or Khmer mixed with English loanwords (e.g., "OK", "transfer", "send", "ម៉ោង ២", numbers, prices, locations).
+   - If the speaker speaks Khmer, write those Khmer words accurately in standard Khmer Unicode script (អក្សរខ្មែរ). NEVER silently translate Khmer speech into English inside "transcript".
+   - If the speaker speaks English (or Thai/Chinese/etc.), write those spoken words verbatim in their original language.
+   - Pay special attention to short phrases, times (e.g. ម៉ោង 2), dates, amounts, phone numbers, and names. Do NOT invent or repeat duplicate phrases unless actually spoken twice.
+   - If the audio contains only silence, breathing, or unintelligible noise with no spoken words, set "transcript": "(គ្មានសំឡេងនិយាយច្បាស់លាស់)".
+2. "language": Concise language label in Khmer (e.g., "ខ្មែរ", "English", "ខ្មែរ + English", "ថៃ", "ចិន").
+3. "khmerTranslation": If any spoken words are in English or another non-Khmer language, translate the full message into natural, accurate Cambodian Khmer. If the transcript is already purely in Khmer, set this to "".
+4. "summaryKhmer": Brief 1-2 sentence accurate summary in natural Cambodian Khmer explaining what the speaker says or wants.
+5. "actionItemsKhmer": If there is a concrete request, schedule/time/date, amount, phone number, or next step, summarize it briefly in Khmer (otherwise "").
+
+Output strictly valid JSON (no markdown fences):
 {
-  "transcript": "Exact transcription here",
-  "language": "Khmer or English etc",
-  "summaryKhmer": "សេចក្តីសង្ខេបខ្លីនៃសារសំឡេងជាភាសាខ្មែរ"
+  "transcript": "...",
+  "language": "...",
+  "khmerTranslation": "",
+  "summaryKhmer": "...",
+  "actionItemsKhmer": ""
 }`;
 
-      const response = await this.generateWithFallback([
-        {
-          inlineData: {
-            data: audioBuffer.toString('base64'),
-            mimeType,
+      const response = await this.generateWithFallback(
+        [
+          {
+            inlineData: {
+              data: audioBuffer.toString('base64'),
+              mimeType,
+            },
           },
-        },
-        { text: prompt },
-      ]);
+          { text: prompt },
+        ],
+        ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+      );
 
       const raw = response?.text || '';
       if (!raw) return null;
-      const cleanJson = raw.replace(/```json/g, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(cleanJson);
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      const cleanJson = (jsonMatch ? jsonMatch[0] : raw).replace(/```json/g, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(cleanJson) as Partial<VoiceTranscription>;
+
+      const transcript = (parsed.transcript || raw).trim();
+      const khmerTranslation = (parsed.khmerTranslation || '').trim();
+      const actionItemsKhmer = (parsed.actionItemsKhmer || '').trim();
 
       return {
-        transcript: parsed.transcript || raw,
-        language: parsed.language || 'Unknown',
-        summaryKhmer: parsed.summaryKhmer || 'សារសំឡេងទទួលបានជោគជ័យ។',
+        transcript,
+        khmerTranslation: khmerTranslation && khmerTranslation !== transcript ? khmerTranslation : undefined,
+        language: (parsed.language || 'មិនស្គាល់').trim(),
+        summaryKhmer: (parsed.summaryKhmer || 'សារសំឡេងទទួលបានជោគជ័យ។').trim(),
+        actionItemsKhmer: actionItemsKhmer || undefined,
       };
     } catch (err) {
       logger.error({ err }, 'Gemini AI Voice Transcription failed');

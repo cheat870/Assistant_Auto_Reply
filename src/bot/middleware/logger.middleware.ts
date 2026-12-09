@@ -43,26 +43,30 @@ export async function loggerMiddleware(ctx: BotContext, next: NextFunction): Pro
         ? 'photo'
         : incomingMsg.voice
           ? 'voice'
-          : incomingMsg.video
-            ? 'video'
-            : incomingMsg.audio
-              ? 'audio'
-              : incomingMsg.text
-                ? 'text'
-                : 'other';
+          : incomingMsg.video_note
+            ? 'video_note'
+            : incomingMsg.video
+              ? 'video'
+              : incomingMsg.audio
+                ? 'audio'
+                : incomingMsg.text
+                  ? 'text'
+                  : 'other';
 
     const fullText = incomingMsg.text || incomingMsg.caption || undefined;
     const mediaFileId = incomingMsg.photo
       ? incomingMsg.photo[incomingMsg.photo.length - 1]?.file_id
       : incomingMsg.voice
         ? incomingMsg.voice.file_id
-        : incomingMsg.document
-          ? incomingMsg.document.file_id
-          : incomingMsg.video
-            ? incomingMsg.video.file_id
-            : incomingMsg.audio
-              ? incomingMsg.audio.file_id
-              : undefined;
+        : incomingMsg.video_note
+          ? incomingMsg.video_note.file_id
+          : incomingMsg.document
+            ? incomingMsg.document.file_id
+            : incomingMsg.video
+              ? incomingMsg.video.file_id
+              : incomingMsg.audio
+                ? incomingMsg.audio.file_id
+                : undefined;
 
     const senderName =
       [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || undefined;
