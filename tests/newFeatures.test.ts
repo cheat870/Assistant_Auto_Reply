@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { formatVoiceCardHtml, formatVoiceDurationKhmer } from '../src/bot/handlers/file.handler.js';
+import { formatVoiceCardHtml, formatVoiceDurationKhmer, handleAudioOrVideoMessage } from '../src/bot/handlers/file.handler.js';
 import { resolveBotTransport } from '../src/config/env.js';
 import { prisma } from '../src/database/prisma.js';
 import { botSettingRepository } from '../src/database/repositories/botSetting.repository.js';
 import { domainRuleRepository } from '../src/database/repositories/domainRule.repository.js';
+import { messageRepository } from '../src/database/repositories/message.repository.js';
 import { aiService } from '../src/services/ai.service.js';
+import { channelArchiveService } from '../src/services/channelArchive.service.js';
 import { DashboardAuthService } from '../src/services/dashboardAuth.service.js';
 import { linkScannerService } from '../src/services/linkScanner.service.js';
 import { ownerFaceService } from '../src/services/ownerFace.service.js';
@@ -464,7 +466,78 @@ describe('Personal Security & Silent Assistant Features Suite', () => {
       expect(res?.language).toBe('ខ្មែរ');
       expect(res?.khmerTranslation).toBeUndefined();
       expect(res?.actionItemsKhmer).toBe('ជួបម៉ោង 2 PM');
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({
+          jsonMode: true,
+          disableThinking: true,
+          preferredModels: expect.arrayContaining(['gemini-3.5-flash-lite']),
+        })
+      );
+      const optsArg = spy.mock.calls[0]?.[1] as { preferredModels?: string[] };
+      expect(optsArg.preferredModels?.[0]).toBe('gemini-3.5-flash-lite');
       spy.mockRestore();
+    });
+
+    it('should send immediate status placeholder and edit it into voice card or failure message in Admin PM', async () => {
+      const origFetch = globalThis.fetch;
+      const availSpy = vi.spyOn(aiService, 'isAvailable').mockReturnValue(true);
+      const transcribeSpy = vi.spyOn(aiService, 'transcribeVoiceNote').mockResolvedValueOnce({
+        transcript: 'សួស្តីមិត្តភក្តិ',
+        language: 'ខ្មែរ',
+        summaryKhmer: 'អ្នកផ្ញើសួរសុខទុក្ខ។',
+      });
+      const saveSpy = vi.spyOn(messageRepository, 'saveVoiceTranscript').mockResolvedValue(undefined);
+      const chSpy = vi.spyOn(channelArchiveService, 'getChannelId').mockResolvedValue(null);
+      globalThis.fetch = vi
+        .fn()
+        .mockImplementation(() => Promise.resolve(new Response(Buffer.from('ogg-bytes'), { status: 200 }))) as any;
+
+      const editMessageText = vi.fn().mockResolvedValue({});
+      const sendChatAction = vi.fn().mockResolvedValue(true);
+      const reply = vi.fn().mockResolvedValue({ message_id: 999 });
+      const ctx: any = {
+        isAdmin: true,
+        chat: { id: 1667275809, type: 'private' },
+        message: {
+          message_id: 50,
+          from: { id: 1667275809, first_name: 'SOCHEAT', username: 'CHEAT182006' },
+          voice: { file_id: 'voice-file-id-1', duration: 3, file_size: 1200 },
+        },
+        reply,
+        api: {
+          sendChatAction,
+          getFile: vi.fn().mockResolvedValue({ file_path: 'voice/file_1.oga' }),
+          editMessageText,
+        },
+      };
+
+      await handleAudioOrVideoMessage(ctx);
+
+      expect(sendChatAction).toHaveBeenCalledWith(1667275809, 'typing');
+      expect(reply).toHaveBeenCalledWith('⏳ កំពុងបំប្លែងសំឡេង...', { reply_to_message_id: 50 });
+      expect(editMessageText).toHaveBeenCalledWith(
+        1667275809,
+        999,
+        expect.stringContaining('សួស្តីមិត្តភក្តិ'),
+        { parse_mode: 'HTML' }
+      );
+
+      // Verify failure path notifies Admin PM instead of staying silent
+      transcribeSpy.mockResolvedValueOnce(null);
+      editMessageText.mockClear();
+      await handleAudioOrVideoMessage(ctx);
+      expect(editMessageText).toHaveBeenCalledWith(
+        1667275809,
+        999,
+        expect.stringContaining('មិនអាចបំប្លែងសំឡេងបានទេ')
+      );
+
+      globalThis.fetch = origFetch;
+      availSpy.mockRestore();
+      transcribeSpy.mockRestore();
+      saveSpy.mockRestore();
+      chSpy.mockRestore();
     });
   });
 });

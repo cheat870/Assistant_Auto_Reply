@@ -59,8 +59,18 @@ export interface FaceMatchAnalysis {
   reasonKhmer: string;
 }
 
+interface GenerateFallbackOptions {
+  preferredModels?: string[];
+  jsonMode?: boolean;
+  disableThinking?: boolean;
+  timeoutMs?: number;
+}
+
 export class AiService {
   private client: GoogleGenAI | null = null;
+  private preferRestTransport = false;
+  private unhealthyModels = new Map<string, number>();
+  private modelsWithoutZeroThinking = new Set<string>();
 
   private getClient(): GoogleGenAI | null {
     const env = getEnv();
@@ -75,107 +85,270 @@ export class AiService {
     return Boolean(getEnv().GEMINI_API_KEY);
   }
 
+  private getErrorStatus(err: any): number | undefined {
+    const direct = Number(err?.status ?? err?.statusCode ?? err?.code);
+    if (!Number.isNaN(direct) && direct >= 400 && direct < 600) {
+      return direct;
+    }
+    const msg = String(err?.message || err || '');
+    const match = msg.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+    return match ? Number(match[1]) : undefined;
+  }
+
+  private markModelCooldown(model: string, status?: number): void {
+    if (status === 404) {
+      this.unhealthyModels.set(model, Date.now() + 10 * 60_000);
+    } else if (status === 429 || status === 503) {
+      this.unhealthyModels.set(model, Date.now() + 20_000);
+    }
+  }
+
+  private buildRestParts(contents: any): any[] {
+    if (typeof contents === 'string') {
+      return [{ text: contents }];
+    }
+    if (Array.isArray(contents)) {
+      return contents.map(item => {
+        if (item.text) return { text: item.text };
+        if (item.inlineData) {
+          return {
+            inline_data: {
+              mime_type: item.inlineData.mimeType,
+              data: item.inlineData.data,
+            },
+          };
+        }
+        return item;
+      });
+    }
+    return [];
+  }
+
+  private buildGenerationConfig(
+    model: string,
+    opts: GenerateFallbackOptions,
+    allowThinkingConfig: boolean,
+    allowJsonMode: boolean = true
+  ): { sdkConfig: Record<string, any>; restGenConfig: Record<string, any> } {
+    const timeoutMs = opts.timeoutMs ?? 15_000;
+    const sdkConfig: Record<string, any> = {
+      httpOptions: { timeout: timeoutMs },
+      abortSignal: AbortSignal.timeout(timeoutMs),
+    };
+    const restGenConfig: Record<string, any> = {};
+
+    if (allowJsonMode && opts.jsonMode) {
+      sdkConfig.responseMimeType = 'application/json';
+      restGenConfig.responseMimeType = 'application/json';
+    }
+
+    if (
+      allowThinkingConfig &&
+      opts.disableThinking &&
+      !model.includes('pro') &&
+      !this.modelsWithoutZeroThinking.has(model)
+    ) {
+      sdkConfig.thinkingConfig = { thinkingBudget: 0 };
+      restGenConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    return { sdkConfig, restGenConfig };
+  }
+
+  private async callDirectRest(
+    model: string,
+    apiKey: string,
+    parts: any[],
+    restGenConfig: Record<string, any>,
+    timeoutMs: number
+  ): Promise<{ ok: boolean; status: number; text?: string; errBody?: string }> {
+    const restUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const body: Record<string, any> = { contents: [{ parts }] };
+    if (Object.keys(restGenConfig).length > 0) {
+      body.generationConfig = restGenConfig;
+    }
+
+    const restRes = await fetch(restUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (restRes.ok) {
+      const data = (await restRes.json()) as any;
+      const candidateParts = data.candidates?.[0]?.content?.parts;
+      const text = Array.isArray(candidateParts)
+        ? candidateParts
+            .filter((p: any) => !p?.thought && typeof p?.text === 'string')
+            .map((p: any) => p.text)
+            .join('') || candidateParts[0]?.text
+        : undefined;
+      return { ok: Boolean(text), status: restRes.status, text };
+    }
+
+    const errBody = await restRes.text().catch(() => '');
+    return { ok: false, status: restRes.status, errBody };
+  }
+
   /**
-   * Tries multiple Gemini models with fallback (e.g. gemini-2.0-flash, gemini-2.5-flash, gemini-1.5-flash)
+   * Tries multiple Gemini models with fast timeouts, thinking optimization, and SDK/REST fallback.
    */
-  private async generateWithFallback(contents: any, preferredModels?: string[]): Promise<any> {
+  private async generateWithFallback(
+    contents: any,
+    preferredModelsOrOptions?: string[] | GenerateFallbackOptions
+  ): Promise<any> {
     const ai = this.getClient();
     if (!ai) return null;
 
+    const opts: GenerateFallbackOptions = Array.isArray(preferredModelsOrOptions)
+      ? { preferredModels: preferredModelsOrOptions }
+      : preferredModelsOrOptions || {};
+
     const env = getEnv();
-    const candidateModels = [
-      ...(preferredModels || []),
+    const allModels = [
+      ...(opts.preferredModels || []),
       env.GEMINI_MODEL,
       'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
-      'gemini-3.8-pro',
       'gemini-2.5-flash',
+      'gemini-3.8-flash',
       'gemini-2.5-pro',
-    ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+      'gemini-3.8-pro',
+    ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
-    let lastError: any = null;
-    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+    const now = Date.now();
+    const activeModels = allModels.filter(m => {
+      const until = this.unhealthyModels.get(m);
+      return !until || until <= now;
+    });
+    const candidateModels = activeModels.length > 0 ? activeModels : allModels;
 
-    // 1. Try via official Google GenAI SDK
-    for (const model of candidateModels) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents,
-        });
-        if (response && response.text) {
-          return response;
-        }
-      } catch (err: any) {
-        lastError = err;
-        logger.warn({ model, errMsg: err?.message || String(err) }, 'Gemini SDK model attempt failed, trying fallback');
-      }
-    }
-
-    // 2. Direct REST Fallback (Direct HTTPS fetch with x-goog-api-key and ?key=)
     const apiKey = env.GEMINI_API_KEY?.trim();
-    if (apiKey) {
-      for (const model of candidateModels) {
-        try {
-          const restUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const restParts = this.buildRestParts(contents);
+    const timeoutMs = opts.timeoutMs ?? 15_000;
+    let lastError: any = null;
 
-          let parts: any[] = [];
-          if (typeof contents === 'string') {
-            parts = [{ text: contents }];
-          } else if (Array.isArray(contents)) {
-            parts = contents.map(item => {
-              if (item.text) return { text: item.text };
-              if (item.inlineData) {
-                return {
-                  inline_data: {
-                    mime_type: item.inlineData.mimeType,
-                    data: item.inlineData.data,
-                  },
-                };
-              }
-              return item;
+    for (const model of candidateModels) {
+      let allowThinkingConfig = true;
+      let allowJsonMode = true;
+
+      for (let configPass = 0; configPass < 2; configPass++) {
+        const { sdkConfig, restGenConfig } = this.buildGenerationConfig(
+          model,
+          opts,
+          allowThinkingConfig,
+          allowJsonMode
+        );
+
+        let shouldTryRest = this.preferRestTransport;
+
+        // 1. Try via official Google GenAI SDK unless REST was already proven faster/required
+        if (!shouldTryRest) {
+          try {
+            const response = await ai.models.generateContent({
+              model,
+              contents,
+              config: sdkConfig,
             });
-          }
-
-          let restRes = await fetch(restUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-              contents: [{ parts }],
-            }),
-          });
-
-          // If Google returns 503 (High Demand spike) or 429, wait 800ms and retry once
-          if (restRes.status === 503 || restRes.status === 429) {
-            await sleep(800);
-            restRes = await fetch(restUrl, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey,
-              },
-              body: JSON.stringify({
-                contents: [{ parts }],
-              }),
-            });
-          }
-
-          if (restRes.ok) {
-            const data = (await restRes.json()) as any;
-            const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (text) {
-              return { text };
+            if (response && response.text) {
+              return response;
             }
-          } else {
-            const errBody = await restRes.text().catch(() => '');
-            logger.warn({ model, status: restRes.status, errBody }, 'Gemini Direct REST returned error');
+          } catch (err: any) {
+            lastError = err;
+            const status = this.getErrorStatus(err);
+            const errMsg = err?.message || String(err);
+
+            if (status === 400 && configPass === 0 && (sdkConfig.thinkingConfig || sdkConfig.responseMimeType)) {
+              if (/thinking/i.test(errMsg)) {
+                this.modelsWithoutZeroThinking.add(model);
+                allowThinkingConfig = false;
+              } else {
+                allowThinkingConfig = false;
+                allowJsonMode = false;
+              }
+              continue;
+            }
+
+            logger.warn({ model, status, errMsg }, 'Gemini SDK attempt failed');
+
+            // Model doesn't exist or rate-limited/overloaded -> move straight to next model
+            if (status === 404 || status === 429 || status === 503) {
+              this.markModelCooldown(model, status);
+              break;
+            }
+
+            shouldTryRest = true;
           }
-        } catch (fetchErr: any) {
-          logger.warn({ model, fetchErr: fetchErr?.message || String(fetchErr) }, 'Gemini Direct REST fetch error');
         }
+
+        // 2. Direct REST path (if preferred or SDK failed with transport/auth error)
+        if (shouldTryRest && apiKey) {
+          try {
+            let restResult = await this.callDirectRest(
+              model,
+              apiKey,
+              restParts,
+              restGenConfig,
+              timeoutMs
+            );
+
+            if (
+              !restResult.ok &&
+              restResult.status === 400 &&
+              configPass === 0 &&
+              (restGenConfig.thinkingConfig || restGenConfig.responseMimeType)
+            ) {
+              if (/thinking/i.test(restResult.errBody || '')) {
+                this.modelsWithoutZeroThinking.add(model);
+                allowThinkingConfig = false;
+              } else {
+                allowThinkingConfig = false;
+                allowJsonMode = false;
+              }
+              continue;
+            }
+
+            // Single brief retry on 503/429 only for the first candidate model
+            if (
+              !restResult.ok &&
+              (restResult.status === 503 || restResult.status === 429) &&
+              model === candidateModels[0]
+            ) {
+              await new Promise(r => setTimeout(r, 400));
+              restResult = await this.callDirectRest(
+                model,
+                apiKey,
+                restParts,
+                restGenConfig,
+                timeoutMs
+              );
+            }
+
+            if (restResult.ok && restResult.text) {
+              if (!this.preferRestTransport) {
+                this.preferRestTransport = true;
+              }
+              return { text: restResult.text };
+            }
+
+            this.markModelCooldown(model, restResult.status);
+            logger.warn(
+              { model, status: restResult.status, errBody: restResult.errBody },
+              'Gemini Direct REST returned error'
+            );
+          } catch (fetchErr: any) {
+            lastError = fetchErr;
+            logger.warn(
+              { model, fetchErr: fetchErr?.message || String(fetchErr) },
+              'Gemini Direct REST fetch error'
+            );
+          }
+        }
+
+        break;
       }
     }
 
@@ -210,7 +383,10 @@ Instructions:
 
 Output only the reply text formatted cleanly for Telegram.`;
 
-      const response = await this.generateWithFallback(prompt);
+      const response = await this.generateWithFallback(prompt, {
+        disableThinking: true,
+        timeoutMs: 12_000,
+      });
       return response?.text?.trim() || null;
     } catch (err) {
       logger.error({ err }, 'Gemini AI Smart Auto-Reply generation failed');
@@ -263,7 +439,12 @@ Output strictly valid JSON (no markdown fences):
           },
           { text: prompt },
         ],
-        ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-pro', 'gemini-2.5-pro']
+        {
+          preferredModels: [getEnv().GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash'],
+          jsonMode: true,
+          disableThinking: true,
+          timeoutMs: 18_000,
+        }
       );
 
       const raw = response?.text || '';
@@ -314,15 +495,18 @@ Extract the details accurately into JSON:
 }
 If this image is not a payment receipt/bank slip, set "isBankSlip": false and "status": "NOT_A_SLIP".`;
 
-      const response = await this.generateWithFallback([
-        {
-          inlineData: {
-            data: imageBuffer.toString('base64'),
-            mimeType,
+      const response = await this.generateWithFallback(
+        [
+          {
+            inlineData: {
+              data: imageBuffer.toString('base64'),
+              mimeType,
+            },
           },
-        },
-        { text: prompt },
-      ]);
+          { text: prompt },
+        ],
+        { jsonMode: true, disableThinking: true, timeoutMs: 15_000 }
+      );
 
       const raw = response?.text || '';
       if (!raw) return null;
@@ -371,15 +555,18 @@ If NO QR code is found in the image, output:
   "summaryKhmer": "មិនមែនជារូបភាព QR Code ឡើយ។"
 }`;
 
-      const response = await this.generateWithFallback([
-        {
-          inlineData: {
-            data: imageBuffer.toString('base64'),
-            mimeType,
+      const response = await this.generateWithFallback(
+        [
+          {
+            inlineData: {
+              data: imageBuffer.toString('base64'),
+              mimeType,
+            },
           },
-        },
-        { text: prompt },
-      ]);
+          { text: prompt },
+        ],
+        { jsonMode: true, disableThinking: true, timeoutMs: 15_000 }
+      );
 
       const raw = response?.text || '';
       if (!raw) return null;
@@ -521,7 +708,11 @@ Respond strictly with valid JSON only (no markdown fences):
 }
 All Khmer text fields ("reasonKhmer", "title", "details") MUST be written strictly in natural Cambodian Khmer (or English if the message is English).`;
 
-      const response = await this.generateWithFallback(prompt);
+      const response = await this.generateWithFallback(prompt, {
+        jsonMode: true,
+        disableThinking: true,
+        timeoutMs: 12_000,
+      });
       const raw = response?.text || '';
       if (!raw) return defaultResult;
 
@@ -605,7 +796,11 @@ Output strictly JSON (no markdown fences):
       });
       contents.push({ text: prompt });
 
-      const response = await this.generateWithFallback(contents);
+      const response = await this.generateWithFallback(contents, {
+        jsonMode: true,
+        disableThinking: true,
+        timeoutMs: 18_000,
+      });
       const raw = response?.text || '';
       if (!raw) return null;
 

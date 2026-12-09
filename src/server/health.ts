@@ -113,11 +113,13 @@ export function createHttpServer(
       const keyPrefix = keyPresent ? apiKey.substring(0, 10) + '...' : 'none';
       const vtPresent = Boolean(env.VIRUSTOTAL_API_KEY);
 
-      // Direct REST test to capture exact Google response
+      // Direct REST test to capture exact Google response and latency
       let restStatus = 0;
       let restData: any = null;
       let restError: string | null = null;
+      let latencyMs: number | null = null;
       if (apiKey) {
+        const startedAt = Date.now();
         try {
           const testUrl = `https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_MODEL}:generateContent?key=${apiKey}`;
           const resp = await fetch(testUrl, {
@@ -129,11 +131,14 @@ export function createHttpServer(
             body: JSON.stringify({
               contents: [{ parts: [{ text: prompt }] }],
             }),
+            signal: AbortSignal.timeout(10_000),
           });
           restStatus = resp.status;
           restData = await resp.json().catch(() => resp.statusText);
         } catch (err: any) {
           restError = err?.message || String(err);
+        } finally {
+          latencyMs = Date.now() - startedAt;
         }
       }
 
@@ -145,6 +150,7 @@ export function createHttpServer(
           geminiKeyPrefix: keyPrefix,
           geminiModel: env.GEMINI_MODEL,
           virusTotalConfigured: vtPresent,
+          latencyMs,
           restStatus,
           restData,
           restError,

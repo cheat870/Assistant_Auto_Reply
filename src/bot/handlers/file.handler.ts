@@ -103,16 +103,41 @@ export async function handleAudioOrVideoMessage(ctx: BotContext): Promise<void> 
     isVideoNote ||
     (isAudio && (media.file_size || 0) <= 15 * 1024 * 1024);
 
+  const isAdminPm = Boolean(
+    ctx.isAdmin && ctx.chat?.type === 'private' && !ctx.businessMessage && msg?.message_id
+  );
+
   // AI Speech-to-Text Transcription for voice notes, round video notes, and audio files
   if (canTranscribeAudio && aiService.isAvailable()) {
+    let statusMsgId: number | undefined;
+
     try {
-      const tgFile = await ctx.api.getFile(media.file_id);
+      if (ctx.chat) {
+        void ctx.api.sendChatAction(ctx.chat.id, 'typing').catch(() => {});
+      }
+
+      const statusPromise = isAdminPm
+        ? ctx
+            .reply('⏳ កំពុងបំប្លែងសំឡេង...', {
+              reply_to_message_id: msg!.message_id,
+            })
+            .then(sent => {
+              statusMsgId = sent.message_id;
+            })
+            .catch(() => {})
+        : Promise.resolve();
+
+      const [tgFile] = await Promise.all([ctx.api.getFile(media.file_id), statusPromise]);
+
+      let transcription: VoiceTranscription | null = null;
+      let buffer: Buffer | null = null;
+
       if (tgFile.file_path) {
         const env = getEnv();
         const url = `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${tgFile.file_path}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
         if (res.ok) {
-          const buffer = Buffer.from(await res.arrayBuffer());
+          buffer = Buffer.from(await res.arrayBuffer());
           const mimeType = isVideoNote
             ? 'video/mp4'
             : isVoice
@@ -121,106 +146,57 @@ export async function handleAudioOrVideoMessage(ctx: BotContext): Promise<void> 
           const duration =
             'duration' in media && typeof media.duration === 'number' ? media.duration : undefined;
 
-          const transcription = await aiService.transcribeVoiceNote(buffer, mimeType, duration);
-          if (transcription) {
-            const senderName =
-              [msg?.from?.first_name, msg?.from?.last_name].filter(Boolean).join(' ') || 'ភ្ញៀវ';
-            const senderHandle = msg?.from?.username ? `@${msg.from.username}` : `ID: ${msg?.from?.id || 'unknown'}`;
+          transcription = await aiService.transcribeVoiceNote(buffer, mimeType, duration);
+        }
+      }
 
-            const forwardOrigin = (msg as any)?.forward_origin;
-            const forwardSource: string | undefined =
-              forwardOrigin?.sender_user?.first_name ||
-              forwardOrigin?.sender_user_name ||
-              forwardOrigin?.chat?.title ||
-              (msg as any)?.forward_from?.first_name ||
-              undefined;
+      if (transcription && buffer) {
+        const senderName =
+          [msg?.from?.first_name, msg?.from?.last_name].filter(Boolean).join(' ') || 'ភ្ញៀវ';
+        const senderHandle = msg?.from?.username ? `@${msg.from.username}` : `ID: ${msg?.from?.id || 'unknown'}`;
+        const duration =
+          'duration' in media && typeof media.duration === 'number' ? media.duration : undefined;
 
-            const dbParts = [
-              transcription.transcript,
-              transcription.khmerTranslation ? `(បកប្រែ: ${transcription.khmerTranslation})` : '',
-              `(សង្ខេប: ${transcription.summaryKhmer})`,
-              transcription.actionItemsKhmer ? `(ចំណុចសំខាន់: ${transcription.actionItemsKhmer})` : '',
-            ].filter(Boolean);
-            const formattedDbText = dbParts.join('\n');
+        const forwardOrigin = (msg as any)?.forward_origin;
+        const forwardSource: string | undefined =
+          forwardOrigin?.sender_user?.first_name ||
+          forwardOrigin?.sender_user_name ||
+          forwardOrigin?.sender_chat?.title ||
+          forwardOrigin?.chat?.title ||
+          (msg as any)?.forward_from?.first_name ||
+          undefined;
 
-            // Persist transcript to database for Web Dashboard viewing & searching
-            if (ctx.chat && msg?.message_id) {
-              await messageRepository
-                .saveVoiceTranscript(String(ctx.chat.id), msg.message_id, formattedDbText)
-                .catch(() => {});
-            }
+        const dbParts = [
+          transcription.transcript,
+          transcription.khmerTranslation ? `(បកប្រែ: ${transcription.khmerTranslation})` : '',
+          `(សង្ខេប: ${transcription.summaryKhmer})`,
+          transcription.actionItemsKhmer ? `(ចំណុចសំខាន់: ${transcription.actionItemsKhmer})` : '',
+        ].filter(Boolean);
+        const formattedDbText = dbParts.join('\n');
 
-            const mediaKind: 'voice' | 'video_note' | 'audio' = isVideoNote
-              ? 'video_note'
-              : isAudio
-                ? 'audio'
-                : 'voice';
+        const mediaKind: 'voice' | 'video_note' | 'audio' = isVideoNote
+          ? 'video_note'
+          : isAudio
+            ? 'audio'
+            : 'voice';
 
-            const cardHtml = formatVoiceCardHtml({
-              mediaKind,
-              senderName,
-              senderHandle,
-              forwardSource,
-              durationSeconds: duration,
-              transcription,
-            });
+        const cardHtml = formatVoiceCardHtml({
+          mediaKind,
+          senderName,
+          senderHandle,
+          forwardSource,
+          durationSeconds: duration,
+          transcription,
+        });
 
-            // Deliver playable audio + rich transcription card silently to Private Archive Channel
-            const channelId = await channelArchiveService.getChannelId();
-            if (channelId) {
-              const sendTextFallback = async () => {
-                await ctx.api
-                  .sendMessage(channelId, cardHtml, { parse_mode: 'HTML' })
-                  .catch(() => {});
-              };
-
-              if (mediaKind === 'voice') {
-                if (cardHtml.length <= 1000) {
-                  await ctx.api
-                    .sendVoice(channelId, new InputFile(buffer, 'voice_note.ogg'), {
-                      caption: cardHtml,
-                      parse_mode: 'HTML',
-                    })
-                    .catch(sendTextFallback);
-                } else {
-                  await ctx.api
-                    .sendVoice(channelId, new InputFile(buffer, 'voice_note.ogg'), {
-                      caption: `🎙️ សំឡេងពី ${escapeHtml(senderName)} (${escapeHtml(senderHandle)})`,
-                      parse_mode: 'HTML',
-                    })
-                    .catch(() => {});
-                  await sendTextFallback();
-                }
-              } else if (mediaKind === 'video_note') {
-                await ctx.api
-                  .sendVideoNote(channelId, new InputFile(buffer, 'video_note.mp4'))
-                  .catch(() => {});
-                await sendTextFallback();
-              } else {
-                const audioFilename =
-                  ('file_name' in media && typeof media.file_name === 'string' && media.file_name) ||
-                  'audio_note.mp3';
-                if (cardHtml.length <= 1000) {
-                  await ctx.api
-                    .sendAudio(channelId, new InputFile(buffer, audioFilename), {
-                      caption: cardHtml,
-                      parse_mode: 'HTML',
-                    })
-                    .catch(sendTextFallback);
-                } else {
-                  await ctx.api
-                    .sendAudio(channelId, new InputFile(buffer, audioFilename), {
-                      caption: `🎵 សំឡេងពី ${escapeHtml(senderName)} (${escapeHtml(senderHandle)})`,
-                      parse_mode: 'HTML',
-                    })
-                    .catch(() => {});
-                  await sendTextFallback();
-                }
-              }
-            }
-
-            // If Admin sent or forwarded this voice/audio directly in Bot PM, reply right there
-            if (ctx.isAdmin && ctx.chat?.type === 'private' && !ctx.businessMessage && msg?.message_id) {
+        // 1. Reply to Admin PM IMMEDIATELY (do not wait on DB or Archive Channel upload)
+        if (isAdminPm && ctx.chat && msg?.message_id) {
+          if (statusMsgId) {
+            const edited = await ctx.api
+              .editMessageText(ctx.chat.id, statusMsgId, cardHtml, { parse_mode: 'HTML' })
+              .then(() => true)
+              .catch(() => false);
+            if (!edited) {
               await ctx
                 .reply(cardHtml, {
                   reply_to_message_id: msg.message_id,
@@ -228,38 +204,160 @@ export async function handleAudioOrVideoMessage(ctx: BotContext): Promise<void> 
                 })
                 .catch(() => {});
             }
-
-            // Run AI Scam Detector & Smart Reminder Extractor silently on transcribed voice content
-            if (!ctx.isAdmin && ctx.chat && msg?.message_id) {
-              const combinedText = [
-                transcription.transcript,
-                transcription.khmerTranslation,
-                transcription.summaryKhmer,
-                transcription.actionItemsKhmer,
-              ]
-                .filter(Boolean)
-                .join('\n');
-
-              await silentAnalyzerService
-                .processIncomingText({
-                  api: ctx.api,
-                  chatId: String(ctx.chat.id),
-                  messageId: msg.message_id,
-                  senderId: String(msg.from?.id || 'unknown'),
-                  senderName,
-                  senderUsername: msg.from?.username,
-                  text: combinedText,
-                  sourceLabel: ctx.businessMessage ? 'Voice Note (Business)' : 'Voice Note',
-                })
-                .catch(err => logger.warn({ err }, 'Silent voice transcript analysis failed'));
-            }
-
-            return;
+          } else {
+            await ctx
+              .reply(cardHtml, {
+                reply_to_message_id: msg.message_id,
+                parse_mode: 'HTML',
+              })
+              .catch(() => {});
           }
+        }
+
+        // 2. Persist DB transcript, deliver to Archive Channel (preferring file_id), and run silent analysis in parallel
+        const backgroundTasks: Promise<unknown>[] = [];
+
+        if (ctx.chat && msg?.message_id) {
+          backgroundTasks.push(
+            messageRepository
+              .saveVoiceTranscript(String(ctx.chat.id), msg.message_id, formattedDbText)
+              .catch(() => {})
+          );
+        }
+
+        backgroundTasks.push(
+          (async () => {
+            const channelId = await channelArchiveService.getChannelId();
+            if (!channelId) return;
+
+            const sendTextFallback = async () => {
+              await ctx.api
+                .sendMessage(channelId, cardHtml, { parse_mode: 'HTML' })
+                .catch(() => {});
+            };
+
+            if (mediaKind === 'voice') {
+              if (cardHtml.length <= 1000) {
+                await ctx.api
+                  .sendVoice(channelId, media.file_id, {
+                    caption: cardHtml,
+                    parse_mode: 'HTML',
+                  })
+                  .catch(() =>
+                    ctx.api.sendVoice(channelId, new InputFile(buffer!, 'voice_note.ogg'), {
+                      caption: cardHtml,
+                      parse_mode: 'HTML',
+                    })
+                  )
+                  .catch(sendTextFallback);
+              } else {
+                await ctx.api
+                  .sendVoice(channelId, media.file_id, {
+                    caption: `🎙️ សំឡេងពី ${escapeHtml(senderName)} (${escapeHtml(senderHandle)})`,
+                    parse_mode: 'HTML',
+                  })
+                  .catch(() =>
+                    ctx.api.sendVoice(channelId, new InputFile(buffer!, 'voice_note.ogg'), {
+                      caption: `🎙️ សំឡេងពី ${escapeHtml(senderName)} (${escapeHtml(senderHandle)})`,
+                      parse_mode: 'HTML',
+                    })
+                  )
+                  .catch(() => {});
+                await sendTextFallback();
+              }
+            } else if (mediaKind === 'video_note') {
+              await ctx.api
+                .sendVideoNote(channelId, media.file_id)
+                .catch(() => ctx.api.sendVideoNote(channelId, new InputFile(buffer!, 'video_note.mp4')))
+                .catch(() => {});
+              await sendTextFallback();
+            } else {
+              const audioFilename =
+                ('file_name' in media && typeof media.file_name === 'string' && media.file_name) ||
+                'audio_note.mp3';
+              if (cardHtml.length <= 1000) {
+                await ctx.api
+                  .sendAudio(channelId, media.file_id, {
+                    caption: cardHtml,
+                    parse_mode: 'HTML',
+                  })
+                  .catch(() =>
+                    ctx.api.sendAudio(channelId, new InputFile(buffer!, audioFilename), {
+                      caption: cardHtml,
+                      parse_mode: 'HTML',
+                    })
+                  )
+                  .catch(sendTextFallback);
+              } else {
+                await ctx.api
+                  .sendAudio(channelId, media.file_id, {
+                    caption: `🎵 សំឡេងពី ${escapeHtml(senderName)} (${escapeHtml(senderHandle)})`,
+                    parse_mode: 'HTML',
+                  })
+                  .catch(() =>
+                    ctx.api.sendAudio(channelId, new InputFile(buffer!, audioFilename), {
+                      caption: `🎵 សំឡេងពី ${escapeHtml(senderName)} (${escapeHtml(senderHandle)})`,
+                      parse_mode: 'HTML',
+                    })
+                  )
+                  .catch(() => {});
+                await sendTextFallback();
+              }
+            }
+          })()
+        );
+
+        if (!ctx.isAdmin && ctx.chat && msg?.message_id) {
+          const combinedText = [
+            transcription.transcript,
+            transcription.khmerTranslation,
+            transcription.summaryKhmer,
+            transcription.actionItemsKhmer,
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          backgroundTasks.push(
+            silentAnalyzerService
+              .processIncomingText({
+                api: ctx.api,
+                chatId: String(ctx.chat.id),
+                messageId: msg.message_id,
+                senderId: String(msg.from?.id || 'unknown'),
+                senderName,
+                senderUsername: msg.from?.username,
+                text: combinedText,
+                sourceLabel: ctx.businessMessage ? 'Voice Note (Business)' : 'Voice Note',
+              })
+              .catch(err => logger.warn({ err }, 'Silent voice transcript analysis failed'))
+          );
+        }
+
+        await Promise.allSettled(backgroundTasks);
+        return;
+      }
+
+      // Transcription returned null -> notify Admin PM instead of staying silent
+      if (isAdminPm && ctx.chat && msg?.message_id) {
+        const failText = '⚠️ មិនអាចបំប្លែងសំឡេងបានទេនៅពេលនេះ (AI ឆ្លើយតបយឺត ឬសំឡេងមិនច្បាស់)។ សូមសាកល្បងម្ដងទៀត។';
+        if (statusMsgId) {
+          await ctx.api
+            .editMessageText(ctx.chat.id, statusMsgId, failText)
+            .catch(() => {});
+        } else {
+          await ctx.reply(failText, { reply_to_message_id: msg.message_id }).catch(() => {});
         }
       }
     } catch (err) {
       logger.error({ err }, 'Error transcribing voice/audio message');
+      if (isAdminPm && ctx.chat && msg?.message_id) {
+        const errText = '⚠️ មានបញ្ហាក្នុងការបំប្លែងសំឡេង។ សូមសាកល្បងម្ដងទៀត។';
+        if (statusMsgId) {
+          await ctx.api.editMessageText(ctx.chat.id, statusMsgId, errText).catch(() => {});
+        } else {
+          await ctx.reply(errText, { reply_to_message_id: msg.message_id }).catch(() => {});
+        }
+      }
     }
   }
 
