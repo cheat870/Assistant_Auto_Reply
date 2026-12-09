@@ -86,9 +86,11 @@ export class AiService {
     const candidateModels = [
       ...(preferredModels || []),
       env.GEMINI_MODEL,
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-3.8-pro',
       'gemini-2.5-flash',
       'gemini-2.5-pro',
-      'gemini-2.0-flash',
     ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
 
     let lastError: any = null;
@@ -261,7 +263,7 @@ Output strictly valid JSON (no markdown fences):
           },
           { text: prompt },
         ],
-        ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+        ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-pro', 'gemini-2.5-pro']
       );
 
       const raw = response?.text || '';
